@@ -231,12 +231,15 @@ test("entries are reordered with the arrows in reorder mode, and the day still p
 
   await page.getByRole("button", { name: "Done reordering" }).click();
   await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Saved" })).toBeDisabled(); // written before the page is reloaded
   await page.reload();
   await page.getByRole("tab", { name: "Editor mobile", exact: true }).click();
   await expect(page.locator(".m-task")).toHaveText(["breakfast", "wake up", "walk", "emails"]);
 });
 
 async function swipeLeft(page: import("@playwright/test").Page, card: import("@playwright/test").Locator): Promise<void> {
+  await expect(card).toBeVisible();
+  await card.scrollIntoViewIfNeeded();
   const box = await card.boundingBox();
   if (!box) throw new Error("no card");
   const y = box.y + box.height / 2;
@@ -257,6 +260,7 @@ async function threeEntries(page: import("@playwright/test").Page): Promise<void
     await page.getByLabel("Description").fill(text);
     await page.getByRole("button", { name: "Add entry", exact: true }).click();
   }
+  await expect(page.locator(".m-card")).toHaveCount(3);
 }
 
 test("swiping a card to the left shows Delete, which deletes the entry and offers Undo", async ({ page }) => {

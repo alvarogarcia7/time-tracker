@@ -11,7 +11,8 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
-  reporter: [["list"]],
+  // On CI the failures are also written as annotations of the run, which can be read without logging in.
+  reporter: process.env.CI ? [["list"], ["github"]] : [["list"]],
   use: {
     baseURL,
     trace: "retain-on-failure",

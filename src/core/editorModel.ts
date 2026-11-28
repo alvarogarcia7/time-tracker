@@ -294,3 +294,59 @@ export function lineAnnotations(
     return annotation;
   });
 }
+
+export interface MovableEntry {
+  line: number; // 1-based
+  start: string; // HH:MM, as the parser resolved it
+  end: string | null; // null for the open last entry
+  duration_minutes: number | null;
+  time_expression: string; // the time as written, such as "0900", "+30" or "-10"
+  task?: string; // the description without its project, for the notice
+}
+
+export type MoveResult = { lines: string[]; index: number; notice: string } | { error: string };
+
+const toMinutes = (clock: string): number => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+const toClock = (minutes: number): string => {
+  const wrapped = ((minutes % 1440) + 1440) % 1440;
+  return `${String(Math.floor(wrapped / 60)).padStart(2, "0")}:${String(wrapped % 60).padStart(2, "0")}`;
+};
+
+// Moves the entry on the line at lineIndex one place up (-1) or down (1) among the entries. The entries keep
+// their lengths: the two that swap places take each other's slot, so the first one now starts where the pair
+// started and the second right after it. Every other entry keeps its time, because the pair as a whole starts
+// and ends where it did. The two lines get their start written as HH:MM, and so does the entry after them when its
+// time is relative to the previous one (+30), which now has another entry before it. A neighbour that is the open last entry
+// has no length, so it cannot move, and nothing moves past it. Lines that are not entries stay where they are.
+export function moveEntry(lines: readonly string[], entries: readonly MovableEntry[], lineIndex: number, direction: -1 | 1): MoveResult {
+  const ordered = [...entries].sort((a, b) => a.line - b.line);
+  const at = ordered.findIndex((entry) => entry.line === lineIndex + 1);
+  if (at < 0) return { error: "this line is not an entry that the parser read" };
+  const other = at + direction;
+  if (other < 0) return { error: "this is the first entry" };
+  if (other >= ordered.length) return { error: "this is the last entry" };
+  const [upper, lower] = direction === -1 ? [ordered[other], ordered[at]] : [ordered[at], ordered[other]];
+  if (lower.duration_minutes === null || upper.duration_minutes === null || lower.end === null) {
+    return { error: "the last entry is still open: give it an end (add the next entry) before moving it" };
+  }
+  const first = classify(lines[lower.line - 1]);
+  const second = classify(lines[upper.line - 1]);
+  if (first.kind !== "task" || second.kind !== "task") return { error: "the lines are not entries" };
+
+  const slot = toMinutes(upper.start); // where the pair starts
+  const movedUp = toClock(slot); // the lower entry now comes first
+  const movedDown = toClock(slot + lower.duration_minutes);
+  const updated = [...lines];
+  updated[upper.line - 1] = buildLine(first.prefix, movedUp, first.description);
+  updated[lower.line - 1] = buildLine(second.prefix, movedDown, second.description);
+  const following = ordered[Math.max(at, other) + 1];
+  if (following && following.time_expression.startsWith("+")) {
+    const text = classify(lines[following.line - 1]);
+    if (text.kind === "task") updated[following.line - 1] = buildLine(text.prefix, following.start, text.description);
+  }
+  const moved = direction === -1 ? first : second;
+  const newIndex = direction === -1 ? upper.line - 1 : lower.line - 1;
+  const movedEntry = direction === -1 ? lower : upper;
+  const name = movedEntry.task || moved.description || moved.time;
+  return { lines: updated, index: newIndex, notice: `Moved “${name}” ${direction === -1 ? "up" : "down"}: it now starts at ${direction === -1 ? movedUp : movedDown}.` };
+}

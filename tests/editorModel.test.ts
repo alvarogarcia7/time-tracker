@@ -337,3 +337,83 @@ test("a save of a file that does not parse is not reported as plain Saved", () =
     isError: true,
   });
 });
+
+// ---- moving entries ----------------------------------------------------------------
+
+import { moveEntry } from "../src/core/editorModel";
+import { parseDay } from "../src/core/parser";
+
+const DAY = ["11/11/2026", "- [ ] 0800 a", "- [ ] 0900 b", "- [ ] 0930 c", "- [ ] 1100 d"];
+const entriesOf = (text: string) => parseDay(text, { defaultYear: 2026 }).entries;
+
+test("an entry moves down: the other entry takes the first slot, and each keeps its length", () => {
+  const moved = moveEntry(DAY, entriesOf(DAY.join("\n")), 1, 1);
+
+  // a was 08:00-09:00 and b 09:00-09:30: b now comes first and a follows it; c still starts at 09:30
+  assert.deepEqual(moved, {
+    lines: ["11/11/2026", "- [ ] 08:00 b", "- [ ] 08:30 a", "- [ ] 0930 c", "- [ ] 1100 d"],
+    index: 2,
+    notice: "Moved “a” down: it now starts at 08:30.",
+  });
+});
+
+test("moving up gives the same text as moving the entry above it down", () => {
+  const entries = entriesOf(DAY.join("\n"));
+  const up = moveEntry(DAY, entries, 2, -1);
+  const down = moveEntry(DAY, entries, 1, 1);
+
+  assert.ok(!("error" in up) && !("error" in down));
+  if ("error" in up || "error" in down) return;
+  assert.deepEqual(up.lines, down.lines);
+  assert.equal(up.index, 1);
+  assert.equal(up.notice, "Moved “b” up: it now starts at 08:00.");
+});
+
+test("a moved day still parses, keeps every entry's length and the end of the day, and only the pair changes", () => {
+  const before = entriesOf(DAY.join("\n"));
+  const minutes = (entries: typeof before) => Object.fromEntries(entries.map((entry) => [entry.description, entry.duration_minutes]));
+  for (const [line, direction] of [[2, -1], [2, 1], [1, 1], [3, -1]] as const) {
+    const moved = moveEntry(DAY, before, line, direction);
+    assert.ok(!("error" in moved), `line ${line} ${direction}`);
+    if ("error" in moved) continue;
+    const after = entriesOf(moved.lines.join("\n"));
+
+    assert.deepEqual(minutes(after), minutes(before));
+    assert.equal(after.length, before.length);
+    assert.equal(after[after.length - 1].start, before[before.length - 1].start);
+    assert.equal(moved.lines.filter((text, index) => text !== DAY[index]).length, 2);
+  }
+});
+
+test("the first entry cannot go up, the last cannot go down, and the open last entry stays where it is", () => {
+  const entries = entriesOf(DAY.join("\n"));
+
+  assert.deepEqual(moveEntry(DAY, entries, 1, -1), { error: "this is the first entry" });
+  assert.deepEqual(moveEntry(DAY, entries, 4, 1), { error: "this is the last entry" });
+  assert.match((moveEntry(DAY, entries, 3, 1) as { error: string }).error, /still open/);
+  assert.match((moveEntry(DAY, entries, 4, -1) as { error: string }).error, /still open/);
+  assert.match((moveEntry(DAY, entries, 0, 1) as { error: string }).error, /not an entry/);
+});
+
+test("a line between the two entries stays in place, and a +30 entry after the pair keeps its time", () => {
+  const day = ["11/11/2026", "- [ ] 0800 a", "# a note", "- [ ] 0900 b", "- [ ] +30 c", "- [ ] 1100 d"];
+  const moved = moveEntry(day, entriesOf(day.join("\n")), 1, 1);
+
+  assert.ok(!("error" in moved));
+  if ("error" in moved) return;
+  assert.equal(moved.lines[2], "# a note");
+  assert.equal(moved.lines[4], "- [ ] 09:30 c");
+  const after = entriesOf(moved.lines.join("\n"));
+  assert.deepEqual(after.map((entry) => [entry.description, entry.start]), [["b", "08:00"], ["a", "08:30"], ["c", "09:30"], ["d", "11:00"]]);
+});
+
+test("a move across midnight wraps the clock", () => {
+  const day = ["11/11/2026", "- [ ] 2300 a", "- [ ] 2330 b", "- [ ] 0100 c"];
+  const moved = moveEntry(day, entriesOf(day.join("\n")), 1, 1);
+
+  assert.ok(!("error" in moved));
+  if ("error" in moved) return;
+  // b (90 min) first from 23:00, then a (30 min) from 00:30; c still starts at 01:00
+  assert.deepEqual(moved.lines.slice(1, 3), ["- [ ] 23:00 b", "- [ ] 00:30 a"]);
+  assert.deepEqual(entriesOf(moved.lines.join("\n")).map((entry) => entry.start), ["23:00", "00:30", "01:00"]);
+});

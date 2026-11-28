@@ -1,8 +1,8 @@
 // The mobile editor: one day as a list of cards, and a bottom sheet to change or add an entry. It works on the
 // same day files as the Editor tab, through the same api, and keeps the day text as the only source of truth.
 import { chooseDayFile, dayWithWeekday, fileInUrl, localDay, newestFirst } from "@core/dayFiles";
-import { classify, clockTime, removeLine, setTask, splitLines, joinLines, timeAfter, withProject } from "@core/editorModel";
-import { addEntry, clockOfToken, durationLabel, frequentProjects, isReferenceLine, matchingProjects, normalizeStart, START_HELP } from "@core/mobileEditor";
+import { classify, clockTime, moveEntry, removeLine, setTask, splitLines, joinLines, timeAfter, withProject } from "@core/editorModel";
+import { addEntry, clockOfToken, continueTask, durationLabel, frequentProjects, isReferenceLine, matchingProjects, normalizeStart, START_HELP } from "@core/mobileEditor";
 import { Database, detectProjectInDb, loadDatabase } from "@core/reports";
 import { colorsForProjects, UNKNOWN_PROJECT } from "@core/summary";
 import { DayFileInfo, ParseResult, StoreError } from "@core/workspace";
@@ -19,6 +19,7 @@ interface Draft {
   description: string;
   reference: string | null; // set when the line is a reference: the description the parser gave it
   original: { time: string; description: string }; // what the sheet opened with, to tell whether anything was typed
+  continues?: { task: string; project: string | null }; // a new entry that continues an earlier task by its start time
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -44,6 +45,9 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
   let notice: { text: string; bad: boolean } | null = null;
   let parseTicket = 0;
   let loaded = false;
+  let reordering = false; // the cards show arrows to move an entry up or down
+  let undoText: string | null = null; // the day text before the last swipe delete, for Undo
+  let openSwipe: { close: () => void } | null = null; // the card whose Delete is showing
   let opener: HTMLElement | null = null; // what had the focus before the sheet opened
   let seenSelection = shell.selectedFile(); // the Editor tab's day the last time this tab looked
 
@@ -59,7 +63,14 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
   const top = el("header", "m-top");
   top.append(previous, dayButton, next);
 
-  const summary = el("p", "m-summary");
+  const summary = el("div", "m-summary");
+  const summaryText = el("span");
+  const reorderButton = button("Reorder", "m-reorder-toggle", () => {
+    reordering = !reordering;
+    render();
+  });
+  reorderButton.setAttribute("aria-pressed", "false");
+  summary.append(summaryText, reorderButton);
   const banner = el("div", "m-banner hidden");
   banner.setAttribute("role", "status");
   const list = el("ol", "m-list");
@@ -148,6 +159,7 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
   function setText(updated: string): void {
     text = updated;
     notice = null;
+    undoText = null;
     render();
     void parseNow();
   }
@@ -204,9 +216,15 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     const rows = lines.map((line, index) => ({ index, line: classify(line) })).filter((row) => row.line.kind === "task");
 
     const closed = [...entries.values()].reduce((sum, entry) => sum + (entry.duration_minutes ?? 0), 0);
-    summary.textContent = name
+    summaryText.textContent = name
       ? `${durationLabel(closed) ?? "0m"} tracked · ${rows.length} ${rows.length === 1 ? "entry" : "entries"}`
       : "";
+    if (rows.length < 2) reordering = false;
+    reorderButton.classList.toggle("hidden", rows.length < 2);
+    reorderButton.textContent = reordering ? "Done reordering" : "Reorder";
+    reorderButton.setAttribute("aria-pressed", String(reordering));
+    list.classList.toggle("reordering", reordering);
+    const order = [...entries.values()].map((entry) => entry.line).sort((a, b) => a - b);
 
     list.replaceChildren();
     if (name && !rows.length) list.append(el("li", "m-empty", "No entries yet. Tap Add entry to start."));
@@ -214,8 +232,8 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     for (const row of rows) {
       if (row.line.kind !== "task") continue;
       const entry = entries.get(row.index + 1);
-      const card = el("button", entry && entry.end === null ? "m-card open" : "m-card");
-      card.type = "button";
+      const card = el(reordering ? "div" : "button", entry && entry.end === null ? "m-card open" : "m-card");
+      if (card instanceof HTMLButtonElement) card.type = "button";
       const times = el("span", "m-times");
       times.append(el("strong", null, entry?.start ?? (row.line.time || "—")));
       times.append(el("small", null, entry ? (entry.end ?? "open") : ""));
@@ -229,9 +247,30 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
       if (length) meta.append(el("span", "m-length", length));
       body.append(meta);
       card.append(times, body);
-      card.setAttribute("aria-label", `Edit entry at ${entry?.start ?? row.line.time}`);
-      card.addEventListener("click", () => openEdit(row.index));
-      const item = el("li");
+      const item = el("li", reordering ? null : "m-swipe");
+      item.dataset.line = String(row.index);
+      if (reordering) {
+        // Arrows instead of the edit tap; the first entry cannot go up, nor the last down, nor the open one move.
+        const what = entry?.task || entry?.description || row.line.description || "entry";
+        const place = entry ? order.indexOf(entry.line) : -1;
+        const arrows = el("span", "m-arrows");
+        for (const direction of [-1, 1] as const) {
+          const arrow = button(direction === -1 ? "\u25B2" : "\u25BC", direction === -1 ? "m-arrow m-up" : "m-arrow m-down", () => void moveRow(row.index, direction));
+          arrow.setAttribute("aria-label", `Move ${direction === -1 ? "up" : "down"}: ${what}`);
+          arrow.disabled = !parse?.ok || place < 0 || "error" in moveEntry(lines, parse.day.entries, row.index, direction);
+          arrows.append(arrow);
+        }
+        card.append(arrows);
+      } else {
+        card.setAttribute("aria-label", `Edit entry at ${entry?.start ?? row.line.time}`);
+        const what = entry?.task || entry?.description || row.line.description || "entry";
+        const remove = button("Delete", "m-swipe-delete", () => deleteEntry(row.index, what));
+        remove.setAttribute("aria-label", `Delete ${what}`);
+        remove.tabIndex = -1; // reached by swiping the card; the edit sheet has a Delete for the keyboard
+        item.append(remove);
+        attachSwipe(item, card, remove);
+        card.addEventListener("click", () => openEdit(row.index));
+      }
       item.append(card);
       list.append(item);
     }
@@ -241,7 +280,17 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     // The parser's message already starts with "line N:" for a line it names.
     const unsaved = dirty() && !problem && !notice;
     const message = unsaved ? "Not saved yet. Tap Save changes." : problem ? (/^line \d+/i.test(problem.error) ? problem.error.replace(/^line/, "Line") : `${problem.line ? `Line ${problem.line}: ` : ""}${problem.error}`) : (notice?.text ?? "");
-    banner.textContent = message;
+    banner.replaceChildren(message);
+    if (undoText !== null && notice && !problem) {
+      banner.append(" ", button("Undo", "m-undo", () => {
+        if (undoText === null) return;
+        text = undoText;
+        undoText = null;
+        notice = null;
+        render();
+        void parseNow();
+      }));
+    }
     banner.classList.toggle("hidden", !message);
     banner.classList.toggle("bad", Boolean(problem) || Boolean(notice?.bad));
     banner.classList.toggle("quiet", unsaved);
@@ -249,6 +298,129 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     saveButton.disabled = !dirty();
     saveButton.textContent = dirty() ? "Save changes" : "Saved";
     addButton.disabled = !name;
+  }
+
+  // Swipe a card to the left to show its Delete button; swipe back or tap the card to hide it. A swipe is told
+  // from a scroll by its direction, and a tap that ends a swipe does not open the entry.
+  function attachSwipe(item: HTMLElement, card: HTMLElement, remove: HTMLButtonElement): void {
+    const width = 96;
+    let startX = 0;
+    let startY = 0;
+    let base = 0;
+    let offset = 0;
+    let pressed = false;
+    let dragging = false;
+    let moved = false;
+    let open = false;
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    // The Delete button is shown (and reachable) only while the card is swiped, so it is not read out beside the card.
+    const reveal = (shown: boolean) => {
+      clearTimeout(hideTimer);
+      if (shown) item.classList.add("show");
+      else hideTimer = setTimeout(() => item.classList.remove("show"), 200);
+    };
+    const place = (x: number, animate: boolean) => {
+      offset = x;
+      card.style.transition = animate ? "transform .18s ease-out" : "none";
+      card.style.transform = x === 0 ? "" : `translateX(${x}px)`;
+    };
+    const control = {
+      close: () => {
+        open = false;
+        remove.tabIndex = -1;
+        place(0, true);
+        reveal(false);
+      },
+    };
+    card.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (openSwipe && openSwipe !== control) openSwipe.close();
+      pressed = true;
+      dragging = false;
+      moved = false;
+      startX = event.clientX;
+      startY = event.clientY;
+      base = open ? -width : 0;
+    });
+    card.addEventListener("pointermove", (event) => {
+      if (!pressed) return;
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      if (!dragging) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dy) > Math.abs(dx)) {
+          pressed = false; // a vertical move is a scroll
+          return;
+        }
+        dragging = true;
+        reveal(true);
+        card.setPointerCapture(event.pointerId);
+      }
+      moved = true;
+      place(Math.max(-width, Math.min(0, base + dx)), false);
+    });
+    const finish = () => {
+      if (!pressed) return;
+      pressed = false;
+      if (!dragging) return;
+      dragging = false;
+      open = offset < -width / 2;
+      place(open ? -width : 0, true);
+      reveal(open);
+      remove.tabIndex = open ? 0 : -1;
+      openSwipe = open ? control : openSwipe === control ? null : openSwipe;
+    };
+    card.addEventListener("pointerup", finish);
+    card.addEventListener("pointercancel", finish);
+    // Before the tap opens the entry: a tap that ends a swipe, or one on a card that shows Delete, only closes.
+    card.addEventListener(
+      "click",
+      (event) => {
+        if (moved || open) {
+          event.stopImmediatePropagation();
+          event.preventDefault();
+          if (open && !moved) control.close();
+          moved = false;
+        }
+      },
+      true,
+    );
+  }
+
+  // Deletes an entry (from the swipe) and offers Undo, since a swipe is easy to make by mistake.
+  function deleteEntry(index: number, what: string): void {
+    const before = text;
+    openSwipe = null;
+    setText(joinLines(removeLine(splitLines(text), index)));
+    undoText = before;
+    say(`Deleted “${what}”.`, false);
+  }
+
+  // Moves an entry one place. The moved text is parsed first, and a move that would break the day (for example
+  // a line that points at another entry by its start time) is refused and changes nothing.
+  async function moveRow(index: number, direction: -1 | 1): Promise<void> {
+    if (!parse?.ok) {
+      say("Fix the problem shown above before moving entries.", true);
+      return;
+    }
+    const moved = moveEntry(splitLines(text), parse.day.entries, index, direction);
+    if ("error" in moved) {
+      say(`Not moved: ${moved.error}.`, true);
+      return;
+    }
+    const updated = joinLines(moved.lines);
+    const checked = await api.parse(updated);
+    if (!checked.ok) {
+      say(`Not moved: it would break the day (${checked.error}).`, true);
+      return;
+    }
+    text = updated;
+    parse = checked;
+    parseTicket += 1; // a parse of the older text that is still running must not replace this one
+    say(moved.notice, false);
+    // The arrow that was pressed is drawn again at the entry's new place: keep the focus on it.
+    const item = list.querySelector<HTMLElement>(`li[data-line="${moved.index}"]`);
+    (item?.querySelector<HTMLElement>(`.${direction === -1 ? "m-up" : "m-down"}:not(:disabled)`) ?? item?.querySelector<HTMLElement>(".m-arrow:not(:disabled)"))?.focus();
   }
 
   // ---- the sheet ------------------------------------------------------------------------------------------
@@ -281,7 +453,8 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     renderEntrySheet();
   }
 
-  function openNew(after?: number): void {
+  // The start of an entry added after a line, or at the end of the day.
+  function newEntryTime(after?: number): string {
     const lines = splitLines(text);
     const entries = entriesByLine();
     const tasks = lines.map((line, index) => ({ index, kind: classify(line).kind })).filter((row) => row.kind === "task");
@@ -290,13 +463,34 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     const last = anchor === undefined ? undefined : entries.get(anchor + 1);
     // On a past day, an open last entry gives its own start (the new one follows it), not the clock now.
     const pastDay = Boolean(info?.date) && info?.date !== localDay(new Date());
-    const time = anchor === undefined ? clockTime(new Date()) : pastDay && last && last.end === null ? last.start : timeAfter(lines, anchor, last, new Date());
+    return anchor === undefined ? clockTime(new Date()) : pastDay && last && last.end === null ? last.start : timeAfter(lines, anchor, last, new Date());
+  }
+
+  function openNew(after?: number): void {
+    const time = newEntryTime(after);
     draft = { index: null, after, time, description: "", reference: null, original: { time, description: "" } };
+    renderEntrySheet();
+  }
+
+  // A new entry at the end of the day that continues the task of the entry on a line: its description is that
+  // entry's start time, which makes it the same task and project.
+  function openContinue(index: number): void {
+    const entry = entriesByLine().get(index + 1);
+    const planned = entry && parse?.ok ? continueTask(splitLines(text), parse.day.entries, index, "00:00") : null;
+    if (!entry || !planned || "error" in planned) {
+      say("Fix the problem shown above before continuing a task.", true);
+      return;
+    }
+    const time = newEntryTime();
+    const task = entry.task || entry.description;
+    const project = entry.project !== UNKNOWN_PROJECT ? entry.project : null;
+    draft = { index: null, time, description: planned.token, reference: task, continues: { task, project }, original: { time, description: planned.token } };
     renderEntrySheet();
   }
 
   function currentProject(): { name: string | null; error?: string } {
     if (!draft) return { name: null };
+    if (draft.continues) return { name: draft.continues.project };
     if (draft.reference !== null) {
       const entry = draft.index === null ? undefined : entriesByLine().get(draft.index + 1);
       return { name: entry && entry.project !== UNKNOWN_PROJECT ? entry.project : null };
@@ -314,11 +508,11 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     const current = draft;
     if (!current) return;
     const creating = current.index === null;
-    showSheet(creating ? "New entry" : "Edit entry");
+    showSheet(current.continues ? "Continue task" : creating ? "New entry" : "Edit entry");
     const locked = current.reference !== null;
 
     const handle = el("div", "m-handle");
-    const title = el("h2", "m-sheet-title", creating ? "New entry" : "Edit entry");
+    const title = el("h2", "m-sheet-title", current.continues ? "Continue task" : creating ? "New entry" : "Edit entry");
     const close = button("✕", "m-icon m-close", () => closeSheet());
     close.setAttribute("aria-label", "Close without saving");
     const head = el("div", "m-sheet-head");
@@ -367,7 +561,11 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
     const descriptionField = el("div", "m-field");
     descriptionField.append(el("label", "m-label", "Description"), area);
     if (!locked) descriptionField.append(el("p", "m-hint", "The project is kept as a tag at the end, after a comma."));
-    if (locked) descriptionField.append(el("p", "m-hint", `This line points to another entry (${current.description}), so it uses that entry's text and project.`));
+    if (locked) {
+      descriptionField.append(el("p", "m-hint", current.continues
+        ? `Continues “${current.continues.task}”: the entry that started at ${current.description}, so it has the same task and project.`
+        : `This line points to another entry (${current.description}), so it uses that entry's text and project.`));
+    }
 
     // Project.
     const projectField = el("div", "m-field");
@@ -466,7 +664,7 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
       if (start === null) return;
       const lines = splitLines(text);
       if (current.index === null) {
-        setText(joinLines(addEntry(lines, start, area.value.trim(), current.after).lines));
+        setText(joinLines(addEntry(lines, start, locked ? current.description : area.value.trim(), current.after).lines));
         if (current.after === undefined) list.lastElementChild?.scrollIntoView({ block: "nearest" });
       } else {
         const change = locked ? { time: start } : { time: start, description: area.value.trim() };
@@ -498,11 +696,22 @@ export function mountMobileEditor(root: HTMLElement, shell: Shell): Controller {
         setText(joinLines(removeLine(splitLines(text), index)));
         closeSheet();
       });
-      actions.append(after, remove);
+      const again = button("Continue this task", "m-secondary", async () => {
+        // Apply this entry's change first, then add the entry that continues it.
+        const start = startToWrite();
+        if (start === null) return;
+        const lines = splitLines(text);
+        const change = locked ? { time: start } : { time: start, description: area.value.trim() };
+        setText(joinLines(setTask(lines, index, change)));
+        closeSheet();
+        await parseNow();
+        openContinue(index);
+      });
+      actions.append(after, again, remove);
     }
 
     sheet.replaceChildren(handle, head, timeField, descriptionField, projectField, problem, actions);
-    (creating ? area : timeInput).focus();
+    (creating && !locked ? area : timeInput).focus();
   }
 
   // The list of days, and a way to start a new one.

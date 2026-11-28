@@ -8,6 +8,7 @@
 //   node dist/cli.js view FILE [--view all|entries|projects]
 //   node dist/cli.js report DATA_DIR --db DB [--period P] [--from D] [--to D] [--project N]... [--prefix P]... [--category C] [--format text|json]
 //   node dist/cli.js suggest DATA_DIR --db DB
+//   node dist/cli.js rename-project DATA_DIR --db DB --from NAME --to NAME [--dry-run] [--accept-changes]
 //   node dist/cli.js editor FOLDER [--db DB] [--viewer DIR] [--backups DIR] [--host H] [--port N]
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,6 +18,7 @@ import { DEFAULT_PATTERNS, convertFolder } from "./node/batch";
 import { dayFilesInRange, freezeFile, reparseCheck, snapshotsDirFor } from "./node/freeze";
 import { createEditorServer, Workspace } from "./node/editorServer";
 import { loadDatabaseFile, syncSuggestions } from "./node/projectsFile";
+import { renameProject } from "./node/renameProject";
 import { parseDay } from "./core/parser";
 import { PERIODS, buildReport, checkSelection, LoadedDay, recordsFromFiles, unregisteredSuggestions, keywordsOf } from "./core/reports";
 import { CATEGORIES } from "./core/reports";
@@ -37,6 +39,8 @@ const USAGE = `usage: node dist/cli.js <command> [arguments]
   view FILE [--view all|entries|projects]        show a parser output file as text
   report DATA_DIR --db DB [options]              hours by period and by project
   suggest DATA_DIR --db DB                       add unregistered projects to the database
+  rename-project DATA_DIR --db DB --from A --to B [--dry-run] [--accept-changes]
+                                                 rename a project and its sub-projects, with a report before and after
   editor FOLDER [--db DB] [--port N]             web editor for the day files`;
 
 const splitList = (values: string[] | undefined): string[] =>
@@ -165,6 +169,23 @@ function command(name: string, args: string[]): number {
       const count = syncSuggestions(dbPath, unregisteredSuggestions(records, db));
       process.stdout.write(`Wrote ${count} unregistered project(s) to ${dbPath}\n`);
       return 0;
+    }
+    case "rename-project": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { db: { type: "string" }, from: { type: "string" }, to: { type: "string" }, "dry-run": { type: "boolean", default: false }, "accept-changes": { type: "boolean", default: false } },
+      });
+      const dataDir = positionals[0];
+      if (!dataDir) throw new UsageError("rename-project needs DATA_DIR");
+      const dbPath = requireOption(values.db, "db");
+      if (!values.from || !values.to) {
+        const projects = [...loadDatabaseFile(dbPath).values()].map((project) => `  ${project.name}${project.category ? ` (${project.category})` : ""}`);
+        throw new UsageError(`--from and --to are required: the project to rename and its new name\nprojects in ${dbPath}:\n${projects.join("\n")}`);
+      }
+      const outcome = renameProject({ dataDir, dbPath, from: values.from, to: values.to, dryRun: values["dry-run"], acceptChanges: values["accept-changes"] });
+      process.stdout.write(outcome.lines.join("\n") + "\n");
+      return outcome.ok ? 0 : 1;
     }
     case "freeze": {
       const { values, positionals } = parseArgs({

@@ -181,6 +181,15 @@ Projects in the time entries that are not registered are added to the same file 
 make sync-projects DATA_DIR=data
 ```
 
+### Renaming a project
+
+```
+make rename-project FROM=chores TO=perso:chores DRY_RUN=1   # report only, nothing is written
+make rename-project FROM=chores TO=perso:chores             # rename in the database file
+```
+
+The project and every project below it are renamed (`chores:cooking` becomes `perso:chores:cooking`) in `DB` (`data/projects.yml` by default). The day files are not touched: the old names stay as keywords of the renamed projects, so descriptions written before still give the same project. Before it writes anything the task parses every `.md` day file in `DATA_DIR` with the old and the new database, prints the hours-per-project report for both, and compares them entry by entry. It refuses to write, and says why, when the new name is taken or invalid, when a keyword would then match two projects, or when anything changed besides the project names (hours, categories, entries, files that do not parse). Entries that had no project and are now caught by the old name are listed apart as gains. After reading a list of problems you can write anyway with `ACCEPT=1`. The old database file is kept next to it as `projects.yml.before-rename`. Without `FROM` and `TO` the task lists the projects.
+
 Reports compute hours from the parser output in `DATA_DIR`. Projects are matched again against the database on each run, so edits apply at once. The Reports tab lists the skipped files and the uncategorised days: each skipped file name opens that day in the editor, each skipped line links to the editor at that line, and the Files to fix tab lists the files to fix (skipped, or with uncategorised entries, each with the entries and the reason) as links that open the day in the editor. The Reports tab opens on the daily period for this week; choosing another period sets the range to the current week, month, quarter, half or year.
 
 ```
@@ -197,6 +206,10 @@ make report DATA_DIR=data FORMAT=json
 ## Editor mobile
 
 The Editor mobile tab edits one day from a phone. Each entry is a card with its start, end, task, project and length; the open entry has an accent edge. Tap a card to change it in a bottom sheet: the start time (typed, from the phone's time picker, or from the Now, -5, -10, -15, +5 and +15 shortcuts), the description, and the project (the day's most used projects, a search, or a new project added on the spot, which gets its parent's category). The sheet can also add an entry after the one being edited, or delete it with a second tap. Add entry adds at the end, starting where the last entry ends, or now when it is open. The date at the top opens the list of days and a way to start a new one; the arrows move to the older and newer day. The start time is checked before it is written (08:30, 830, 7.15, +10 and -5 are read; other text is refused with the accepted forms), a new project can be given a category in the sheet, and a tap beside the sheet asks before it drops typed text. Nothing is written until Save changes, and a file that changed meanwhile is refused with the same check as the Editor tab.
+
+Continuing a task: the Continue button of an Entries row, and Continue this task in the Editor mobile edit sheet, add an entry at the end of the day whose description is the start time of that task (for example `- [ ] 11:00 08:06`). The parser reads a description that is the start time of another entry as a reference, so the new entry has the same task and project. In Editor mobile, swipe a card to the left to show Delete; the entry is deleted and an Undo button appears above the list. The edit sheet keeps a Delete for the keyboard.
+
+Reordering entries: in the Editor's Entries table each row has an up and a down arrow, and in Editor mobile the Reorder button shows the same arrows on every card. A move swaps an entry with its neighbour and the entries keep their lengths: the two that swap take each other's slot (the first now starts where the pair started, the second right after it), so every other entry keeps its time. Both start times are written as `HH:MM`, and so is a `+30` entry right after the pair, which now has another entry before it. The open last entry cannot move, and nothing moves past it. The moved text is parsed first, and a move that would break the day (for example a line that points at another entry by its start time) is refused and changes nothing.
 
 ## Web editor
 

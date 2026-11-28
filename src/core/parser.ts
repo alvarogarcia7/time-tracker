@@ -230,9 +230,9 @@ function parseTasks(text: string): Draft[] {
       headerSeen = true;
       return;
     }
+    if (line.startsWith("# frozen:")) return; // the freeze mark (see freeze.ts): a comment, not an entry
     if (line.startsWith("#")) return; // a comment, such as the "# Date, description, project" line of a new day
     if (HEADER_RE.test(line)) throw new TimeParseError(`line ${number}: only one day per input is supported`);
-    if (line.startsWith("# frozen:")) return; // the freeze mark (see freeze.ts): a comment, not an entry
     const match = TASK_RE.exec(line);
     if (!match) {
       throw new TimeParseError(`line ${number}: expected a task such as '- [ ] 859 watch tv', got '${line}'`);

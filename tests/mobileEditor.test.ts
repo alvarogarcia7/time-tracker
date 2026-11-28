@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { addEntry, clockOfToken, durationLabel, frequentProjects, isPlaceholder, isReferenceLine, matchingProjects, normalizeStart } from "../src/core/mobileEditor";
+import { addEntry, clockOfToken, durationLabel, frequentProjects, isPlaceholder, isReferenceLine, matchingProjects, normalizeStart, continueTask } from "../src/core/mobileEditor";
 
 test("a new entry fills the placeholder line of a new day", () => {
   const added = addEntry(["27/11/2026", "# Date, description, project:b:c", "- [ ] ", ""], "0800", "wake up");
@@ -85,4 +85,30 @@ test("a typed start time is read in the forms people write", () => {
   assert.equal(normalizeStart("25:00"), null);
   assert.equal(normalizeStart("6am"), null);
   assert.equal(normalizeStart(""), null);
+});
+
+test("continuing a task adds an entry at the end whose description is the start time of that task", async () => {
+  const { parseDay } = await import("../src/core/parser");
+  const day = ["27/11/2026", "- [ ] 0806 wash dishes, kitchen", "- [ ] 0900 emails", "- [ ] 1000 walk"];
+  const entries = parseDay(day.join("\n"), { projects: { kitchen: ["kitchen"] }, defaultYear: 2026 }).entries;
+  const result = continueTask(day, entries, 1, "11:00");
+
+  assert.ok(!("error" in result));
+  if ("error" in result) return;
+  assert.deepEqual(result.lines.slice(-2), ["- [ ] 1000 walk", "- [ ] 11:00 08:06"]);
+  assert.equal(result.token, "08:06");
+  const after = parseDay(result.lines.join("\n"), { projects: { kitchen: ["kitchen"] }, defaultYear: 2026 }).entries;
+  assert.equal(after[3].description, "wash dishes, kitchen");
+  assert.equal(after[3].project, "kitchen");
+});
+
+test("continuing a line that is itself a reference goes through the entry it points at, and a bad line is an error", async () => {
+  const { parseDay } = await import("../src/core/parser");
+  const day = ["27/11/2026", "- [ ] 0806 wash dishes", "- [ ] 0900 emails", "- [ ] 1000 0806", "- [ ] 1100 end"];
+  const entries = parseDay(day.join("\n"), { defaultYear: 2026 }).entries;
+  const again = continueTask(day, entries, 3, "12:00");
+
+  assert.ok(!("error" in again));
+  if (!("error" in again)) assert.equal(again.token, "08:06");
+  assert.deepEqual(continueTask(day, entries, 0, "12:00"), { error: "this line is not an entry that the parser read" });
 });

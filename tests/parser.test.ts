@@ -551,6 +551,23 @@ test("the header itself may carry a # and is still the header", () => {
   assert.equal(parse("# Toggl 11/11\n- [ ] 0800 a, lost\n").date, "2026-11-11");
 });
 
+test("blank lines before the header are skipped; the first line with a date is the header", () => {
+  assert.equal(parse("\n\n# Toggl 11/11\n- [ ] 0800 a, lost\n").date, "2026-11-11");
+});
+
+test("a later '# 28/11' line is a comment, so its entries stay on the first day", () => {
+  const day = parse("# 27/11/2026\n- [ ] 859 watch tv\n# 28/11/2026\n- [ ] 900 read\n");
+
+  assert.equal(day.date, "2026-11-27");
+  assert.deepEqual(day.entries.map((e) => e.description), ["watch tv", "read"]);
+});
+
+test("the freeze mark is a comment, not an entry", () => {
+  const day = parse("# 27/11/2026\n# frozen: year=2026 projects=2026-11-27T10_00_00\n- [ ] 859 watch tv\n");
+
+  assert.equal(day.entries.length, 1);
+});
+
 test("a time without a description", () => {
   const entry = parse(dayWith("- [ ] 0800")).entries[0];
 

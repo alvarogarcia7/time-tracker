@@ -98,3 +98,18 @@ export function normalizeStart(typed: string): string | null {
 }
 
 export const START_HELP = "Use a time like 08:30, 830 or 7.15, or +10 / -5 for minutes after the previous entry or before the next.";
+
+// A new entry that continues the task of the entry on lineIndex: its description is that entry's start time, which
+// the parser reads as a reference, so the new entry has the same task and project. A line that is itself a reference
+// is continued through the entry it points at. The entry goes at the end of the day, like an added one.
+export function continueTask(
+  lines: readonly string[],
+  entries: readonly { line: number; start: string; reference: { start: string } | null }[],
+  lineIndex: number,
+  time: string,
+): { lines: string[]; index: number; token: string } | { error: string } {
+  const entry = entries.find((item) => item.line === lineIndex + 1);
+  if (!entry) return { error: "this line is not an entry that the parser read" };
+  const token = entry.reference?.start ?? entry.start;
+  return { ...addEntry(lines, time, token), token };
+}

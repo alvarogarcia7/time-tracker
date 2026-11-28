@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install check build cli test run e2e site serve icons samples check-samples view import freeze reparse-check report sync-projects viewer-build editor clean notes-clone notes-sync notes-select notes-import-review-commit notes-keep-local notes-take-incoming
+.PHONY: help install check build cli test run e2e site serve icons samples check-samples view import freeze reparse-check report rename-project sync-projects viewer-build editor clean notes-clone notes-sync notes-select notes-import-review-commit notes-keep-local notes-take-incoming
 
 FILE ?= tests/fixtures/sample/day.md
 PROJECTS ?= data/projects.yml
@@ -137,6 +137,9 @@ notes-take-incoming: ## Replace the local copy with the changed Apple Notes vers
 
 report: cli ## Hours report from DATA_DIR (DB, PERIOD=daily|weekly|monthly|quarterly|half|yearly, FROM, TO, PROJECT, PREFIX, CATEGORY, FORMAT=text|json)
 	$(NODE) report $(DATA_DIR) --db $(DB) --period $(PERIOD) $(if $(FROM),--from $(FROM)) $(if $(TO),--to $(TO)) $(if $(PROJECT),--project "$(PROJECT)") $(if $(PREFIX),--prefix "$(PREFIX)") $(if $(CATEGORY),--category $(CATEGORY)) --format $(FORMAT)
+
+rename-project: cli ## Rename project FROM to TO (and its sub-projects) in DB, with a report before and after; DRY_RUN=1 changes nothing, ACCEPT=1 writes despite listed problems
+	$(NODE) rename-project $(DATA_DIR) --db $(DB) $(if $(FROM),--from "$(FROM)") $(if $(TO),--to "$(TO)") $(if $(DRY_RUN),--dry-run) $(if $(ACCEPT),--accept-changes)
 
 sync-projects: cli ## Add projects found in DATA_DIR but not in DB to DB, as comments to accept
 	$(NODE) suggest $(DATA_DIR) --db $(DB)

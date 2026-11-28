@@ -113,3 +113,43 @@ test("a project added on the Projects tab is in the Entries project list without
   await page.getByPlaceholder("pick a project").first().click();
   await expect(page.locator("ul.suggestions:not(.hidden) li")).toHaveText(["gym"]);
 });
+
+test("the arrows in the Entries table move an entry up and down, and the day still parses", async ({ page }) => {
+  await openApp(page);
+  await createToday(page);
+  await page.getByRole("button", { name: "Plain text", exact: true }).click();
+  await page.locator("#plain-text").fill(`${today().header}\n- [ ] 0800 wake up\n- [ ] 0900 breakfast\n- [ ] 0930 walk\n- [ ] 1100 emails\n`);
+  await page.getByRole("button", { name: "Entries", exact: true }).click();
+  const rows = page.locator("#entries tbody tr[data-line]");
+  await expect(rows.first().getByRole("button", { name: "Move up" })).toBeDisabled();
+  await expect(rows.last().getByRole("button", { name: "Move down" })).toBeDisabled();
+
+  await rows.nth(1).getByRole("button", { name: "Move up" }).click();
+  await expect(page.locator("#status")).toContainText("Moved “breakfast” up");
+  const described = (row: number) => rows.nth(row).locator('td[data-col="description"] input');
+  await expect(described(0)).toHaveValue("breakfast");
+  await expect(rows.nth(0)).toContainText("08:00");
+  await expect(described(1)).toHaveValue("wake up");
+  await expect(rows.nth(1)).toContainText("08:30");
+  await expect(rows.nth(2)).toContainText("09:30");
+
+  await rows.nth(0).getByRole("button", { name: "Move down" }).click();
+  await expect(described(0)).toHaveValue("wake up");
+  await expect(rows.nth(0)).toContainText("08:00");
+  await page.getByRole("button", { name: "Plain text", exact: true }).click();
+  await expect(page.locator("#plain-text")).toHaveValue(/08:00 wake up\n- \[ \] 09:00 breakfast/);
+});
+
+test("Continue in the Entries table adds an entry at the end that links to the task by its start time", async ({ page }) => {
+  await openApp(page);
+  await createToday(page);
+  await page.getByRole("button", { name: "Plain text", exact: true }).click();
+  await page.locator("#plain-text").fill(`${today().header}\n- [ ] 0806 wash dishes\n- [ ] 0900 emails\n- [ ] 1000 walk\n`);
+  await page.getByRole("button", { name: "Entries", exact: true }).click();
+  const rows = page.locator("#entries tbody tr[data-line]");
+  await rows.first().getByRole("button", { name: "Continue" }).click();
+  await expect(rows).toHaveCount(4);
+  await expect(page.locator("#status")).toContainText("links to the entry that started at 08:06");
+  await expect(rows.last().locator('td[data-col="description"] input')).toHaveValue("08:06");
+  await expect(rows.last().locator("td.muted.small, td div.muted").first()).toContainText("copies wash dishes");
+});

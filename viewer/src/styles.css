@@ -446,7 +446,7 @@ body.m-locked { overflow: hidden; }
 .m-day { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; border: 0; background: transparent; border-radius: 12px; }
 .m-day strong { font-size: 17px; }
 .m-day small { color: var(--muted); font-size: 12px; }
-.m-summary { margin: 10px 4px 12px; color: var(--muted); font-size: 14px; }
+.m-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 4px 12px; color: var(--muted); font-size: 14px; }
 .m-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: rgba(79, 140, 240, .12); font-size: 14px; }
 .m-banner.bad { background: rgba(194, 65, 12, .12); color: #c2410c; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .m-banner.bad { color: #fb923c; } }
@@ -528,3 +528,19 @@ html { overflow-x: clip; }
 .m-danger { white-space: nowrap; }
 .m-banner.quiet { background: transparent; color: var(--muted); padding: 0 4px; }
 .m-card { scroll-margin-bottom: 120px; }
+
+/* Reorder mode: arrows on each card instead of the edit tap. */
+.m-reorder-toggle { min-height: 40px; padding: 0 16px; border-radius: 20px; background: var(--surface); }
+.m-reorder-toggle[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.m-list.reordering .m-card { cursor: default; border-style: dashed; }
+.m-arrows { display: flex; flex-direction: column; justify-content: center; gap: 6px; margin-left: auto; }
+.m-arrow { width: 48px; min-height: 40px; padding: 0; border-radius: 12px; font-size: 16px; background: var(--bg); }
+.m-arrow:disabled { opacity: .3; }
+.actions button[data-col="up"], .actions button[data-col="down"] { min-width: 28px; }
+
+/* Swipe a card to the left to show Delete; Undo in the banner after a delete. */
+.m-swipe { position: relative; overflow: hidden; border-radius: 14px; }
+.m-swipe .m-card { position: relative; touch-action: pan-y; background: var(--surface); }
+.m-swipe:not(.show) .m-swipe-delete { visibility: hidden; }
+.m-swipe-delete { position: absolute; top: 0; right: 0; bottom: 0; width: 96px; border: 0; border-radius: 0 14px 14px 0; background: #c2410c; color: #fff; font-weight: 600; font-size: 16px; }
+.m-undo { min-height: 32px; margin-left: 6px; padding: 0 14px; border-radius: 16px; font-weight: 600; }

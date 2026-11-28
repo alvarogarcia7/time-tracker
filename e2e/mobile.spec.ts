@@ -204,3 +204,99 @@ test("Files to fix says which entry has no category", async ({ page }) => {
   await page.getByRole("tab", { name: "Files to fix", exact: true }).click();
   await expect(page.locator(".fix-list")).toContainText("“mystery task” has no project");
 });
+
+test("entries are reordered with the arrows in reorder mode, and the day still parses", async ({ page }) => {
+  await openApp(page);
+  await createToday(page);
+  await page.getByRole("tab", { name: "Editor mobile", exact: true }).click();
+  for (const [time, text] of [["08:00", "wake up"], ["09:00", "breakfast"], ["09:30", "walk"], ["11:00", "emails"]]) {
+    await page.getByRole("button", { name: "+ Add entry" }).click();
+    await page.getByLabel("Start time").fill(time);
+    await page.getByLabel("Description").fill(text);
+    await page.getByRole("button", { name: "Add entry", exact: true }).click();
+  }
+  await page.getByRole("button", { name: "Reorder", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Move up: wake up" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Move down: emails" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Move up: emails" })).toBeDisabled(); // the open entry stays last
+
+  await page.getByRole("button", { name: "Move up: breakfast" }).click();
+  await expect(page.locator(".m-task")).toHaveText(["breakfast", "wake up", "walk", "emails"]);
+  await expect(page.locator(".m-card").first()).toContainText("08:00");
+  await expect(page.locator(".m-card").nth(1)).toContainText("08:30"); // wake up: 60 min after the 30 minute breakfast
+  await expect(page.locator(".m-card").nth(2)).toContainText("09:30"); // walk did not move
+  await expect(page.getByText("Moved “breakfast” up")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Move up: breakfast" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Move down: breakfast" })).toBeFocused();
+
+  await page.getByRole("button", { name: "Done reordering" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.reload();
+  await page.getByRole("tab", { name: "Editor mobile", exact: true }).click();
+  await expect(page.locator(".m-task")).toHaveText(["breakfast", "wake up", "walk", "emails"]);
+});
+
+async function swipeLeft(page: import("@playwright/test").Page, card: import("@playwright/test").Locator): Promise<void> {
+  const box = await card.boundingBox();
+  if (!box) throw new Error("no card");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width - 30, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 80, y, { steps: 4 });
+  await page.mouse.move(box.x + box.width - 160, y, { steps: 4 });
+  await page.mouse.up();
+}
+
+async function threeEntries(page: import("@playwright/test").Page): Promise<void> {
+  await openApp(page);
+  await createToday(page);
+  await page.getByRole("tab", { name: "Editor mobile", exact: true }).click();
+  for (const [time, text] of [["08:06", "wash dishes"], ["09:00", "emails"], ["10:00", "walk"]]) {
+    await page.getByRole("button", { name: "+ Add entry" }).click();
+    await page.getByLabel("Start time").fill(time);
+    await page.getByLabel("Description").fill(text);
+    await page.getByRole("button", { name: "Add entry", exact: true }).click();
+  }
+}
+
+test("swiping a card to the left shows Delete, which deletes the entry and offers Undo", async ({ page }) => {
+  await threeEntries(page);
+  await swipeLeft(page, page.locator(".m-card").nth(1));
+  await expect(page.getByRole("button", { name: "Delete emails" })).toBeVisible();
+  await expect(page.getByLabel("Description")).toHaveCount(0); // the swipe did not open the entry
+  await page.getByRole("button", { name: "Delete emails" }).click();
+  await expect(page.locator(".m-task")).toHaveText(["wash dishes", "walk"]);
+  await expect(page.getByText("Deleted “emails”.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.locator(".m-task")).toHaveText(["wash dishes", "emails", "walk"]);
+});
+
+test("a tap on a card that shows Delete only hides it, and a plain tap still opens the entry", async ({ page }) => {
+  await threeEntries(page);
+  await swipeLeft(page, page.locator(".m-card").first());
+  await page.locator(".m-card").first().click({ position: { x: 150, y: 20 } });
+  await expect(page.getByLabel("Description")).toHaveCount(0);
+  await page.locator(".m-card").first().click({ position: { x: 150, y: 20 } });
+  await expect(page.getByLabel("Description")).toHaveValue("wash dishes");
+});
+
+test("Continue this task adds an entry that links to the task by its start time", async ({ page }) => {
+  await threeEntries(page);
+  await page.locator(".m-card").first().click();
+  await page.getByRole("button", { name: "Continue this task" }).click();
+  await expect(page.getByRole("heading", { name: "Continue task" })).toBeVisible();
+  await expect(page.getByLabel("Description")).toBeDisabled();
+  await expect(page.getByLabel("Description")).toHaveValue("wash dishes");
+  await page.getByLabel("Start time").fill("11:00");
+  await page.getByRole("button", { name: "Add entry", exact: true }).click();
+
+  await expect(page.locator(".m-task")).toHaveText(["wash dishes", "emails", "walk", "wash dishes"]);
+  await expect(page.locator(".m-card").last()).toContainText("11:00");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Saved" })).toBeDisabled();
+  await page.getByRole("tab", { name: "Editor", exact: true }).click();
+  await page.getByRole("button", { name: "Reload" }).click();
+  await page.getByRole("button", { name: "Plain text", exact: true }).click();
+  await expect(page.locator("#plain-text")).toHaveValue(/- \[ \] 11:00 08:06/);
+});

@@ -14,7 +14,9 @@ import {
   headerIndex,
   matchesFilters,
   insertAfter,
+  clockTime,
   insertForTyping,
+  moveEntry,
   endChangeNotice,
   noDayFileNotice,
   addEntryLabel,
@@ -37,7 +39,7 @@ import {
   verifyProjectChange,
   withProject,
 } from "@core/editorModel";
-import { matchingProjects } from "@core/mobileEditor";
+import { continueTask, matchingProjects } from "@core/mobileEditor";
 
 interface FileInfo {
   name: string;
@@ -50,6 +52,8 @@ interface DayEntry {
   start: string;
   end: string | null;
   duration_minutes: number | null;
+  time_expression: string; // the time as written, such as "0900" or "+30"
+  task?: string; // the description without its project
   project: string;
   description: string;
   reference: { start: string; line: number } | null;
@@ -733,6 +737,15 @@ function entryRow(lines: string[], index: number, time: string, description: str
     focusAfterRender = { line: index + 1, column: "time" };
     setText(joinLines(insertAfter(lines, index, timeAfter(lines, index, entry, new Date()))));
   });
+  const again = el("button", null, "Continue");
+  again.type = "button";
+  again.title = "continue this task: add an entry at the end that links to it by its start time, so it has the same task and project";
+  again.dataset.col = "continue";
+  again.disabled = !state.parse?.ok;
+  again.addEventListener("mousedown", (event) => event.preventDefault());
+  again.addEventListener("click", () => continueRow(lines, index));
+  const up = moveButton(lines, index, -1);
+  const down = moveButton(lines, index, 1);
   const remove = el("button", null, "×");
   remove.type = "button";
   remove.title = "delete this entry";
@@ -740,9 +753,72 @@ function entryRow(lines: string[], index: number, time: string, description: str
     watchEndAbove(lines, index);
     setText(joinLines(removeLine(lines, index)));
   });
-  actions.append(add, remove);
+  actions.append(up, down, again, add, remove);
   row.append(actions);
   return row;
+}
+
+// Adds an entry at the end of the day that continues the task of the entry on a line: its description is that
+// entry's start time, which the parser reads as a reference to it.
+function continueRow(lines: string[], index: number): void {
+  if (!state.parse?.ok) {
+    showStatus("Fix the parse error before continuing a task.", true);
+    return;
+  }
+  const tasks = lines.map((line, at) => ({ at, kind: classify(line).kind })).filter((row) => row.kind === "task");
+  const last = tasks[tasks.length - 1]?.at;
+  const time = last === undefined ? clockTime(new Date()) : timeAfter(lines, last, entryAt(last), new Date());
+  const added = continueTask(lines, state.parse.day.entries, index, time);
+  if ("error" in added) {
+    showStatus(`Not continued: ${added.error}.`, true);
+    return;
+  }
+  focusAfterRender = { line: added.index, column: "time" };
+  setText(joinLines(added.lines));
+  showStatus(`Continued “${entryAt(index)?.description ?? "this task"}”: the new entry starts at ${time} and links to the entry that started at ${added.token}.`, false);
+}
+
+// The arrow that moves an entry one place up or down. The entries keep their lengths and the two that swap take
+// each other's slot (see moveEntry). The moved text is parsed first, and a move that would break the day, for
+// example a line that points at another entry by its start time, is refused and changes nothing.
+function moveButton(lines: string[], index: number, direction: -1 | 1): HTMLButtonElement {
+  const button = el("button", null, direction === -1 ? "\u2191" : "\u2193");
+  button.type = "button";
+  const label = direction === -1 ? "Move up" : "Move down";
+  button.title = `${label.toLowerCase()}: swap this entry with the ${direction === -1 ? "one above" : "one below"}`;
+  button.setAttribute("aria-label", label);
+  button.dataset.col = direction === -1 ? "up" : "down";
+  // Enabled only when the move is possible: not the first entry up, not the last down, and not the open entry.
+  button.disabled = !state.parse?.ok || "error" in moveEntry(lines, state.parse.day.entries, index, direction);
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", () => void moveRow(lines, index, direction));
+  return button;
+}
+
+async function moveRow(lines: string[], index: number, direction: -1 | 1): Promise<void> {
+  if (!state.parse?.ok) {
+    showStatus("Fix the parse error before moving entries.", true);
+    return;
+  }
+  const moved = moveEntry(lines, state.parse.day.entries, index, direction);
+  if ("error" in moved) {
+    showStatus(`Not moved: ${moved.error}.`, true);
+    return;
+  }
+  const text = joinLines(moved.lines);
+  try {
+    const checked = (await api.parse(text)) as unknown as ParseResult;
+    if (!checked.ok) {
+      showStatus(`Not moved: it would break the day (${checked.error}).`, true);
+      return;
+    }
+  } catch (err) {
+    showStatus(errorText(err), true);
+    return;
+  }
+  focusAfterRender = { line: moved.index, column: direction === -1 ? "up" : "down" };
+  setText(text);
+  showStatus(moved.notice, false);
 }
 
 function projectCell(lines: string[], index: number, description: string): HTMLElement {

@@ -23,7 +23,7 @@ export interface Suggestion {
 
 export { scalar } from "../core/projectsText";
 
-function writeAtomic(path: string, text: string): void {
+export function writeAtomic(path: string, text: string): void {
   const temporary = join(dirname(path), `.${basename(path)}.tmp`);
   writeFileSync(temporary, text, "utf-8");
   renameSync(temporary, path);

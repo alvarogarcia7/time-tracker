@@ -30,9 +30,14 @@ import {
   splitLines,
   verifyProjectChange,
   withProject,
+  withTask,
+  insertProject,
+  pickerQuery,
   lineAnnotations,
 } from "../src/core/editorModel";
 import { loadDatabase } from "../src/core/reports";
+import { addProjectText } from "../src/core/projectsText";
+import { matchingProjects } from "../src/core/mobileEditor";
 
 const DB = loadDatabase("gym:\n  keywords: [gym, workout]\nlost: [lost]\nshared1: [shared]\nshared2: [other]\n");
 
@@ -180,7 +185,13 @@ test("withProject adds ', project' at the end when the description does not give
 
 test("withProject writes the keyword as the tag, never as a prefix", () => {
   assert.deepEqual(withProject("wash dishes", "lost", DB), { description: "wash dishes, lost" });
-  assert.deepEqual(withProject("gym: wash dishes", "lost", DB), { description: "gym: wash dishes, lost" });
+  assert.deepEqual(withProject("gym: wash dishes", "lost", DB), { description: "wash dishes, lost" });
+});
+
+test("withProject changes only the project: a task keeps its text, whatever form the project was written in", () => {
+  assert.deepEqual(withProject("watch tv, gym", "lost", DB), { description: "watch tv, lost" });
+  assert.deepEqual(withProject("workout", "lost", DB), { description: "workout, lost" });
+  assert.deepEqual(withProject("wash: gym", "lost", DB), { description: "wash, lost" });
 });
 
 test("withProject leaves a description unchanged when it already gives the project", () => {
@@ -191,10 +202,21 @@ test("withProject writes the tag, so a description that names another project is
   assert.deepEqual(withProject("shared", "shared2", DB), { description: "shared, other" });
 });
 
-test("withProject refuses a project without keywords", () => {
+test("withTask keeps the project when the task is typed in the box that shows only the task", () => {
+  assert.deepEqual(withTask("watch tv, gym", "watch tv", "gym", "read book", DB), { description: "read book, gym" });
+  assert.deepEqual(withTask("gym: wash", "wash", "gym", "dry", DB), { description: "gym: dry" });
+  assert.deepEqual(withTask("workout", "workout", "gym", "run", DB), { description: "run, gym" });
+});
+
+test("withTask takes a task that gives a project of its own as written", () => {
+  assert.deepEqual(withTask("watch tv, gym", "watch tv", "gym", "lost wash", DB), { description: "lost wash" });
+  assert.deepEqual(withTask("watch tv, gym", "watch tv", "gym", "watch tv, gym", DB), { description: "watch tv, gym" });
+});
+
+test("withProject writes a project without keywords by its name", () => {
   const db = loadDatabase("empty: []\n");
 
-  assert.match(withProject("x", "empty", db).error ?? "", /has no keyword/);
+  assert.deepEqual(withProject("x", "empty", db), { description: "x, empty" });
 });
 
 test("withProject refuses a project that is not in the database", () => {
@@ -248,10 +270,16 @@ test("withProject writes the first keyword; a colon in a keyword is fine in a ta
   assert.deepEqual(withProject("", "client-a:TLS", TLS_DB), { description: "TLS: product discussion with Sam" });
 });
 
-test("withProject refuses a project whose keywords all hold a comma", () => {
+test("withProject writes a project whose keywords all hold a comma by its name", () => {
   const db = loadDatabase('"client-a:TLS":\n  keywords: ["TLS, product discussion"]\n');
 
-  assert.match(withProject("standup", "client-a:TLS", db).error ?? "", /has no keyword without/);
+  assert.deepEqual(withProject("standup", "client-a:TLS", db), { description: "standup, client-a:TLS" });
+});
+
+test("withProject refuses a project whose name holds a comma and whose keywords all hold one", () => {
+  const db = loadDatabase('"a, b":\n  keywords: ["c, d"]\n');
+
+  assert.match(withProject("standup", "a, b", db).error ?? "", /has no keyword without/);
 });
 
 test("verifyProjectChange accepts a change to one line that gives the project", () => {
@@ -281,10 +309,10 @@ test("withProject on a child project writes its own keyword, which is a whole ta
   assert.deepEqual(withProject("", "car:maintainance", db), { description: "car:maintainance" });
 });
 
-test("withProject on a child project without its own keyword writes the keyword of the project above it", () => {
+test("withProject on a child project without its own keyword writes its name, not the keyword of the project above", () => {
   const db = loadDatabase('"car:maintainance":\n  keywords: []\ncar:\n  keywords: [car]\n');
 
-  assert.deepEqual(withProject("oil change", "car:maintainance", db), { description: "oil change, car" });
+  assert.deepEqual(withProject("oil change", "car:maintainance", db), { description: "oil change, car:maintainance" });
 });
 
 test("a save reports plain 'Saved.' with no folder path", () => {
@@ -416,4 +444,68 @@ test("a move across midnight wraps the clock", () => {
   // b (90 min) first from 23:00, then a (30 min) from 00:30; c still starts at 01:00
   assert.deepEqual(moved.lines.slice(1, 3), ["- [ ] 23:00 b", "- [ ] 00:30 a"]);
   assert.deepEqual(entriesOf(moved.lines.join("\n")).map((entry) => entry.start), ["23:00", "00:30", "01:00"]);
+});
+
+test("the project picker matches the comma tag being typed, or the description before the caret", () => {
+  const text = "#toggl 11/11\n- [ ] 0900 watch tv, lo\n- [ ] 1000 workout";
+  assert.equal(pickerQuery(text, text.indexOf("lo") + 2), "lo");
+  assert.equal(pickerQuery(text, text.indexOf("watch tv") + 8), "watch tv");
+  assert.equal(pickerQuery(text, text.indexOf("0900") + 2), null);
+  assert.equal(pickerQuery(text, 0), null);
+});
+
+test("the project picker's empty query lists every project", () => {
+  const names = [...DB.keys()];
+  assert.deepEqual(matchingProjects(names, "", names.length).sort(), [...names].sort());
+});
+
+test("insertProject sets the project as the comma tag at the caret, as withProject writes it", () => {
+  const text = "#toggl 11/11\n- [ ] 0900 watch tv\n- [ ] 1000 workout";
+  const at = text.indexOf("watch tv") + "watch tv".length;
+  assert.deepEqual(insertProject(text, at, "lost", DB), {
+    text: "#toggl 11/11\n- [ ] 0900 watch tv, lost\n- [ ] 1000 workout",
+    caret: at + ", lost".length,
+  });
+});
+
+test("insertProject replaces the text typed after a comma with the project, and keeps the rest of the line", () => {
+  const text = "- [ ] 0900 watch tv, lo\n- [ ] 1000 workout";
+  const at = text.indexOf("lo") + 2;
+  assert.deepEqual(insertProject(text, at, "lost", DB), {
+    text: "- [ ] 0900 watch tv, lost\n- [ ] 1000 workout",
+    caret: "- [ ] 0900 watch tv, lost".length,
+  });
+  const other = "- [ ] 0900 watch tv, gym";
+  assert.deepEqual(insertProject(other, other.indexOf("gym") + 1, "lost", DB), {
+    text: "- [ ] 0900 watch tv, lost",
+    caret: "- [ ] 0900 watch tv, lost".length,
+  });
+});
+
+test("insertProject refuses the caret outside an entry's description", () => {
+  assert.match(insertProject("- [ ] 0900 watch tv", 4, "lost", DB).error ?? "", /caret/);
+  assert.match(insertProject("# Date, description", 3, "lost", DB).error ?? "", /caret/);
+});
+
+test("a project created from the picker is inserted like the others", () => {
+  const created = addProjectText("gym:\n  keywords: [gym]\n", "wash car", undefined, "projects.yml");
+  const db = loadDatabase(created.text);
+  const text = "- [ ] 0900 errands";
+  assert.deepEqual(insertProject(text, text.length, "wash car", db), {
+    text: "- [ ] 0900 errands, wash car",
+    caret: "- [ ] 0900 errands, wash car".length,
+  });
+});
+
+test("a project without keywords is written in the tag by its name", () => {
+  const db = loadDatabase("wash car:\n  keywords:\n");
+  assert.deepEqual(withProject("walk", "wash car", db), { description: "walk, wash car" });
+});
+
+test("insertProject writes the full project name, not its first keyword", () => {
+  const db = loadDatabase("wash car:\n  keywords: [wash, laundry]\n");
+  assert.deepEqual(insertProject("- [ ] 0900 errands", 18, "wash car", db), {
+    text: "- [ ] 0900 errands, wash car",
+    caret: "- [ ] 0900 errands, wash car".length,
+  });
 });

@@ -4,10 +4,11 @@
 // same code the browser runs over IndexedDB. DiskStorage is the part that reads and writes files.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, IncomingMessage, Server, ServerResponse } from "node:http";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 
-import { headerDate } from "../core/dayFiles";
+import { headerDate, isSafeRelative } from "../core/dayFiles";
+import { findFiles } from "./findFiles";
 import { databaseChanged, DatabaseFile, DayFile, DayFileInfo, DayService, Storage, StoreError } from "../core/workspace";
 export type { ParseResult } from "../core/workspace";
 
@@ -33,9 +34,13 @@ export class DiskStorage implements Storage {
   }
 
   private dayFiles(): string[] {
-    return readdirSync(this.folder)
-      .filter((name) => name.endsWith(".md") && isFile(join(this.folder, name)))
-      .sort();
+    return findFiles(this.folder, (name) => name.endsWith(".md"));
+  }
+
+  // The path of a day file; a name that could leave the folder is refused.
+  private pathOf(name: string): string {
+    if (!isSafeRelative(name)) throw new StoreError(400, `${name}: not a day file name`);
+    return join(this.folder, name);
   }
 
   async listDays(): Promise<DayFileInfo[]> {
@@ -46,7 +51,7 @@ export class DiskStorage implements Storage {
   }
 
   async readDay(name: string): Promise<DayFile | null> {
-    const path = join(this.folder, basename(name));
+    const path = this.pathOf(name);
     if (!isFile(path)) return null;
     const data = readFileSync(path);
     const text = data.toString("utf-8");
@@ -54,10 +59,10 @@ export class DiskStorage implements Storage {
   }
 
   async writeDay(name: string, text: string, previous: DayFile): Promise<{ hash: string }> {
-    const path = join(this.folder, basename(name));
+    const path = this.pathOf(name);
     const next = Buffer.from(text, "utf-8");
     if (previous.text !== text) this.keepBackup(name, Buffer.from(previous.text, "utf-8"));
-    const temporary = join(this.folder, `.${name}.tmp`);
+    const temporary = join(dirname(path), `.${basename(name)}.tmp`);
     writeFileSync(temporary, next);
     renameSync(temporary, path);
     return { hash: digest(next) };
@@ -67,14 +72,14 @@ export class DiskStorage implements Storage {
   // folder. The file is read again here, with no await before the removal, so the check and the removal
   // see the same file.
   async deleteDay(name: string, previous: DayFile): Promise<void> {
-    const path = join(this.folder, basename(name));
+    const path = this.pathOf(name);
     if (!isFile(path)) throw new StoreError(404, `${name}: not found in the editor folder`);
     const data = readFileSync(path);
     if (digest(data) !== previous.hash) {
       throw new StoreError(409, `${name} changed on disk since it was opened; reload it before deleting`);
     }
     const stem = basename(name, extname(name));
-    const json = join(this.folder, `${stem}.json`);
+    const json = join(dirname(path), `${stem}.json`);
     const jsonData = isFile(json) ? readFileSync(json) : null;
     this.keepBackup(name, data);
     if (jsonData) {
@@ -87,9 +92,11 @@ export class DiskStorage implements Storage {
 
   async createDay(name: string, text: string): Promise<{ hash: string }> {
     const next = Buffer.from(text, "utf-8");
-    const temporary = join(this.folder, `.${name}.tmp`);
+    const path = this.pathOf(name);
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = join(dirname(path), `.${basename(name)}.tmp`);
     writeFileSync(temporary, next);
-    renameSync(temporary, join(this.folder, basename(name)));
+    renameSync(temporary, path);
     return { hash: digest(next) };
   }
 

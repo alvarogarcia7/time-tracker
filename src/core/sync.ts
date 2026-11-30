@@ -5,6 +5,7 @@
 //   - one side changed: that version is copied to the other side;
 //   - both changed and the texts differ: the remote version becomes the file, and this device's
 //     version is saved next to it as <name>.conflict-<device>-<stamp>.md, on both sides.
+import { localDay } from "./dayFiles";
 import { sha256Hex, fileStamp } from "./hash";
 import type { RemoteEntry } from "./github";
 
@@ -15,7 +16,7 @@ export interface SyncedState {
 
 // The local day files, as the sync needs them.
 export interface SyncLocal {
-  list(): Promise<{ name: string; hash: string }[]>;
+  list(): Promise<{ name: string; hash: string; date?: string | null }[]>;
   read(name: string): Promise<{ text: string }>;
   // Replaces a day file with text, but only while the file still reads as expectedText. The check and the
   // replacement are one step in the store, so an edit made meanwhile is never overwritten. Returns false
@@ -42,6 +43,53 @@ export interface SyncRemote {
 export interface SyncOptions {
   device: string;
   now: Date;
+  // Only these day files are looked at (the quick sync, see recentDays). Without it, every file is.
+  only?: string[];
+}
+
+export const RECENT_DAYS = 7;
+
+// The date a day file's name says, as YYYY-MM-DD, or null: 2026-11-30.md, 30-11.md, #toggl-30-11-1355.md,
+// each also in a 2026/11/ folder. A day and month with no year take the folder's year, else the year of now
+// (the year before, when that would be in the future).
+export function dateInName(name: string, now: Date): string | null {
+  const real = (year: number, month: number, day: number): string | null => {
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? localDay(date) : null;
+  };
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const iso = /(\d{4})[-_.](\d{1,2})[-_.](\d{1,2})/.exec(base);
+  if (iso) return real(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const dm = /(?:^|\D)(\d{1,2})[-_.](\d{1,2})(?!\d)/.exec(base);
+  if (!dm) return null;
+  const folder = /(?:^|\/)(\d{4})\//.exec(name);
+  if (folder) return real(Number(folder[1]), Number(dm[2]), Number(dm[1]));
+  const date = real(now.getFullYear(), Number(dm[2]), Number(dm[1]));
+  if (date && new Date(date).getTime() > now.getTime() + 86_400_000) return real(now.getFullYear() - 1, Number(dm[2]), Number(dm[1]));
+  return date;
+}
+export const RECENT_FILES = 5;
+
+// The day files the quick sync covers: those dated in the last RECENT_DAYS days, and of those the newest
+// RECENT_FILES, so whichever limit gives fewer files wins. A file's date is its header date; a file only
+// on GitHub has none yet, so its name (dd-mm.md) is read instead. A file with no date is left to the full sync.
+export function recentDays(
+  local: { name: string; date?: string | null }[],
+  remoteNames: string[],
+  now: Date,
+): string[] {
+  const dates = new Map<string, string>();
+  for (const name of remoteNames) {
+    const date = dateInName(name, now);
+    if (date) dates.set(name, date);
+  }
+  for (const file of local) if (file.date) dates.set(file.name, file.date);
+  const cutoff = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - RECENT_DAYS));
+  return [...dates]
+    .filter(([, date]) => date >= cutoff)
+    .sort((a, b) => (a[1] === b[1] ? (a[0] < b[0] ? 1 : -1) : a[1] < b[1] ? 1 : -1))
+    .slice(0, RECENT_FILES)
+    .map(([name]) => name);
 }
 
 export interface SyncOutcome {
@@ -80,7 +128,8 @@ export async function syncDays(local: SyncLocal, remote: SyncRemote, options: Sy
   const localFiles = new Map((await local.list()).map((file) => [file.name, file]));
   const remoteFiles = new Map((await remote.list()).map((file) => [file.name, file]));
   const state = await local.synced();
-  const names = [...new Set([...localFiles.keys(), ...remoteFiles.keys()])].sort();
+  const only = options.only ? new Set(options.only) : null;
+  const names = [...new Set([...localFiles.keys(), ...remoteFiles.keys()])].filter((name) => !only || only.has(name)).sort();
   const commit = (name: string) => `Sync ${name} from ${options.device}`;
 
   // A file gone from both sides needs no state; a file of the same name made later must not match it.

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { basename, dirname, extname, join } from "node:path";
 
 import { parseDay } from "../core/parser";
+import { findFiles } from "./findFiles";
 import { looksLikeHtml } from "../core/html";
 import {
   diffDays,
@@ -111,7 +112,7 @@ export function freezeFile(file: string, options: FreezeOptions): FreezeOutcome 
 // The day files of a folder whose header date is from..to (both inclusive, YYYY-MM-DD).
 export function dayFilesInRange(dataDir: string, from: string, to: string): { file: string; date?: string; error?: string }[] {
   const out: { file: string; date?: string; error?: string }[] = [];
-  const files = readdirSync(dataDir).filter((name) => DAY_FILE_RE.test(name)).sort();
+  const files = findFiles(dataDir, (name) => DAY_FILE_RE.test(name));
   for (const name of files) {
     const file = join(dataDir, name);
     try {
@@ -135,13 +136,13 @@ export interface ReparseEntry {
 export function reparseCheck(dataDir: string, projectsPath: string): ReparseEntry[] {
   const snapshots = snapshotsDirFor(projectsPath);
   const out: ReparseEntry[] = [];
-  for (const name of readdirSync(dataDir).filter((n) => DAY_FILE_RE.test(n)).sort()) {
+  for (const name of findFiles(dataDir, (n) => DAY_FILE_RE.test(n))) {
     const file = join(dataDir, name);
     const text = readFileSync(file, "utf-8");
     const mark = findFrozenLine(text)?.mark ?? null;
     if (!mark) continue;
 
-    const jsonPath = join(dataDir, `${basename(name, extname(name))}.json`);
+    const jsonPath = join(dirname(file), `${basename(name, extname(name))}.json`);
     if (!existsSync(jsonPath)) {
       out.push({ file, status: "no-json", lines: ["no JSON to compare with"] });
       continue;

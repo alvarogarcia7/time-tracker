@@ -49,3 +49,4 @@ test("a project can be added with a chosen category, which wins over its parent'
   assert.equal(added.project.category, "professional");
   assert.equal(addProjectText(text, "translation:other", undefined, "projects.yml").project.category, "personal");
 });
+

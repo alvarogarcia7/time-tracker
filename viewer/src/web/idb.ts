@@ -4,6 +4,7 @@
 import { headerDate } from "@core/dayFiles";
 import { sha256Hex } from "@core/hash";
 import type { SyncedState, SyncLocal } from "@core/sync";
+import type { DatabaseLocal } from "@core/syncDatabase";
 import { databaseChanged, DatabaseFile, DayFile, DayFileInfo, DayService, Storage, StoreError } from "@core/workspace";
 
 const DB_NAME = "time-parser";
@@ -216,6 +217,10 @@ export class IdbStore implements Storage {
     });
   }
 
+  replaceDatabaseUnlessChanged(text: string, expectedText: string): Promise<"ok" | "missing" | "changed"> {
+    return this.replaceRowIfText("database", DATABASE_NAME, text, expectedText);
+  }
+
   async ensureDatabase(): Promise<void> {
     if (await this.readDatabase()) return;
     await this.putDatabaseCopy(DATABASE_NAME, DEFAULT_DATABASE);
@@ -299,6 +304,32 @@ export function syncLocal(store: IdbStore): SyncLocal {
     },
     synced: () => store.syncedStates(),
     setSynced: (name, state) => store.setSyncedState(name, state),
+  };
+}
+
+// The project database, as the sync of projects.yml needs it. The synced state is a setting, not a row of
+// the day sync state, so the day sync never takes projects.yml for a day.
+export function databaseLocal(store: IdbStore): DatabaseLocal {
+  return {
+    read: () => store.readDatabase(),
+    async write(text, expectedText) {
+      if (expectedText === null) {
+        await store.putDatabaseCopy(DATABASE_NAME, text);
+        return true;
+      }
+      const outcome = await store.replaceDatabaseUnlessChanged(text, expectedText);
+      return outcome === "ok";
+    },
+    async state() {
+      const raw = await store.getSetting("projectsSynced");
+      try {
+        return raw ? (JSON.parse(raw) as SyncedState) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    setState: (state) => store.setSetting("projectsSynced", JSON.stringify(state)),
+    isUntouched: (text) => text === DEFAULT_DATABASE,
   };
 }
 

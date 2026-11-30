@@ -13,13 +13,13 @@
 // Without either, the project is the one whose keyword appears as a whole word anywhere in the
 // description (ignoring case). No match gives "unknown", and the task is the whole description.
 //
-// Hierarchy: a project named a:b is below a, and a keyword of a also matches a:b (and a:b:c). Among all
-// matching projects the DEEPEST wins. At that depth, a project matched by its own keyword beats one
-// matched only through its parent. Two own matches at that depth are an error, and so is an unrelated
-// own match that is not an ancestor of the chosen project. With projects "car" (keyword car), "car:a"
-// (keyword a) and "car:b" (keyword b): "car a" is car:a, "car" alone is car:maintainance when that
-// project inherits car, "car" alone is car itself when several children inherit it (car:a and car:b),
-// and "gym car" is an error when gym is unrelated.
+// Hierarchy: a project named a:b is below a, and a keyword of a also matches a:b (and a:b:c), but only as
+// an inherited match. A project matched by its own keyword (or name) wins over one matched only through its
+// parent, whatever the depth. Among the own matches the DEEPEST wins. Two own matches at that depth are an
+// error, and so is an unrelated own match that is not an ancestor of the chosen project. With projects "car"
+// (keyword car), "car:a" (keyword a) and "car:b" (keyword b): "car a" is car:a, "car" alone is car itself,
+// even when car:maintainance inherits car, and "gym car" is an error when gym is unrelated.
+// A tag "#a:b:c" names the project exactly, with no keyword and no inheritance.
 import { TimeParseError } from "./errors";
 import { UNKNOWN_PROJECT } from "./summary";
 
@@ -75,37 +75,31 @@ function matchingProjects(matches: (keyword: string) => boolean, projects: Proje
 
 const depthOf = (name: string) => name.split(":").length;
 
-// The deepest own match that is above every project of the pool, or undefined.
-function commonOwner(pool: Match[], matches: Match[]): string | undefined {
-  const owners = matches.filter((match) => match.own && pool.every((member) => ancestorsOf(member.name).includes(match.name)));
-  return owners.sort((a, b) => depthOf(b.name) - depthOf(a.name))[0]?.name;
-}
-
-// The project the matches give. The deepest matches win; at that depth an own match beats one matched
-// only through a parent. Two own matches at the deepest depth, or an own match that is unrelated to the
-// winner (not an ancestor of it), is an error. Several children matched only through their parent give
-// the parent. Null when nothing matches.
+// The project the matches give: the own matches only (a match through a parent is not one of them). The deepest
+// own match wins; two at that depth, or an own match that is unrelated to the winner (not an ancestor of it), is
+// an error. Null when nothing matches.
 function resolveMatches(matches: Match[], description: string): string | null {
-  if (!matches.length) return null;
-  const top = Math.max(...matches.map((match) => depthOf(match.name)));
-  const atTop = matches.filter((match) => depthOf(match.name) === top);
-  const owned = atTop.filter((match) => match.own);
-  const pool = owned.length ? owned : atTop;
-  let deepest = pool[0].name;
-  if (pool.length > 1) {
-    // Several children matched only through their parent's keyword: the description names the parent.
-    const parent = owned.length ? undefined : commonOwner(pool, matches);
-    if (parent === undefined) {
-      throw new TimeParseError(`description '${description}' matches several projects: ${pool.map((match) => match.name).join(", ")}`);
-    }
-    deepest = parent;
+  const owned = matches.filter((match) => match.own);
+  if (!owned.length) return null;
+  const top = Math.max(...owned.map((match) => depthOf(match.name)));
+  const atTop = owned.filter((match) => depthOf(match.name) === top);
+  if (atTop.length > 1) {
+    throw new TimeParseError(`description '${description}' matches several projects: ${atTop.map((match) => match.name).join(", ")}`);
   }
+  const deepest = atTop[0].name;
   const above = ancestorsOf(deepest);
-  const unrelated = matches.filter((match) => match.own && match.name !== deepest && !above.includes(match.name)).map((match) => match.name);
+  const unrelated = owned.filter((match) => match.name !== deepest && !above.includes(match.name)).map((match) => match.name);
   if (unrelated.length) {
     throw new TimeParseError(`description '${description}' matches several projects: ${[deepest, ...unrelated].join(", ")}`);
   }
   return deepest;
+}
+
+// The project named by a "#a:b:c" tag, exactly: it must be a project of the database.
+function exactProject(tag: string, projects: Projects): string {
+  const name = tag.slice(1).trim();
+  if (!projects.has(name)) throw new TimeParseError(`'${tag}' is not a project: a #name tag must name a project exactly`);
+  return name;
 }
 
 // The one project whose keyword appears in the description as whole words, or "unknown".
@@ -124,6 +118,17 @@ function keywordProject(text: string, projects: Projects): string | null {
   );
 }
 
+// The project whose name is the tag: the name as written, or with dashes read as spaces (a-b is also "a b"). A tag
+// that is a keyword is matched by keywordProject first, so a name only adds a tag that matched nothing before.
+function namedProject(text: string, projects: Projects): string | null {
+  const wanted = text.trim().toLowerCase();
+  if (!wanted) return null;
+  const matches = [...projects.keys()]
+    .filter((name) => [name, name.replace(/-/g, " ")].some((word) => word.toLowerCase() === wanted))
+    .map((name) => ({ name, own: true }));
+  return resolveMatches(matches, text.trim());
+}
+
 // The two sides around the first colon and around the last one, as [at, before, after] triples.
 function colonSplits(description: string): [number, string, string][] {
   const positions: number[] = [];
@@ -140,7 +145,7 @@ export function parseDescription(description: string, projects: Projects): Descr
     const tag = description.slice(at + 1).trim();
     if (tag) {
       return {
-        project: keywordProject(tag, projects) ?? UNKNOWN_PROJECT,
+        project: tag.startsWith("#") ? exactProject(tag, projects) : keywordProject(tag, projects) ?? namedProject(tag, projects) ?? UNKNOWN_PROJECT,
         task: description.slice(0, at).trim(),
         form: "tag",
         tagAt: at,

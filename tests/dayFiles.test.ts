@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { chooseDayFile, dayListEntries, dayWithWeekday, fileInUrl, headerDate, localDay, markdownPickMessage, newestFirst, shortcutFiles, urlWithFile } from "../src/core/dayFiles";
+import { chooseDayFile, dayListEntries, dayMatches, dayWithWeekday, fileInUrl, headerDate, localDay, markdownPickMessage, newestFirst, shortcutFiles, urlWithFile } from "../src/core/dayFiles";
 
 test("the date of a day file is read from its header, with or without a tag and a year", () => {
   assert.equal(headerDate("#toggl 11/11\n- [ ] 0800 a\n", 2026), "2026-11-11");
@@ -85,4 +85,24 @@ test("the Viewer says a Markdown day file is picked from the day list, and accep
     "2026-11-11.MD is a Markdown day file. The Viewer reads parser output JSON: choose the day from the day list instead.",
   );
   assert.equal(markdownPickMessage("11-11.json"), null);
+});
+
+test("dayMatches: a month finds its folder and its days, a date finds the day whatever the file is called", () => {
+  const files = [
+    { name: "2026/11/30.md", date: "2026-11-30" },
+    { name: "2026/11/Toggl-29-11.md", date: "2026-11-29" },
+    { name: "2026-11-30.md", date: "2026-11-30" },
+    { name: "Toggl-30-11.md", date: "2026-11-30" },
+    { name: "2026/11/broken-28-11.md", date: null },
+    { name: "2026/12/01.md", date: "2026-12-01" },
+    { name: "2025/11/30.md", date: "2025-11-30" },
+  ];
+  const found = (query: string) => files.filter((file) => dayMatches(query, file)).map((file) => file.name);
+  assert.deepEqual(found("2026/11"), ["2026/11/30.md", "2026/11/Toggl-29-11.md", "2026-11-30.md", "Toggl-30-11.md", "2026/11/broken-28-11.md"]);
+  assert.deepEqual(found("2026/11 30"), ["2026/11/30.md", "2026-11-30.md", "Toggl-30-11.md"]);
+  assert.deepEqual(found("2026-11-30"), ["2026/11/30.md", "2026-11-30.md", "Toggl-30-11.md"]);
+  assert.deepEqual(found("2026/11 28"), ["2026/11/broken-28-11.md"]);
+  assert.deepEqual(found("2026/1 1"), []);
+  assert.deepEqual(found("toggl"), ["2026/11/Toggl-29-11.md", "Toggl-30-11.md"]);
+  assert.equal(found("").length, files.length);
 });

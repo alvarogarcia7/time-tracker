@@ -10,3 +10,6 @@ data/
 site/
 playwright-report/
 test-results/
+
+# nohup logs from running the editor in the background
+nohup.out

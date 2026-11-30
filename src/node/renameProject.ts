@@ -1,13 +1,14 @@
 // Renames a project (and the projects below it) in the project database file, after checking on the day
 // files that nothing but the names changes. The day files are never touched: the old names stay as keywords,
 // so everything written before gives the same project. Nothing is written unless every check passes.
-import { copyFileSync, existsSync, globSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareRecords, planRename } from "../core/renameProject";
 import { buildReport, Database, EntryRecord, keywordsOf, loadDatabase, LoadedDay, recordsFromFiles } from "../core/reports";
 import { renderReport } from "../core/textView";
 import { convertText } from "./batch";
+import { findFiles } from "./findFiles";
 import { writeAtomic } from "./projectsFile";
 
 export interface RenameOptions {
@@ -35,7 +36,7 @@ interface Parsed {
 
 // Every day file of the folder parsed with the projects of a database, and the records of the report.
 function parseFolder(dataDir: string, text: string, db: Database, now: Date): Parsed {
-  const names = globSync("*.md", { cwd: dataDir }).sort();
+  const names = findFiles(dataDir, (file) => file.endsWith(".md"));
   const days: LoadedDay[] = [];
   const failed: string[] = [];
   for (const name of names) {

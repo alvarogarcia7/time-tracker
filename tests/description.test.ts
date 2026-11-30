@@ -60,9 +60,9 @@ test("a colon splits: kitchen: wash dishes and wash dishes: kitchen give kitchen
   assert.deepEqual(parts("wash dishes: kitchen"), { project: "kitchen", task: "wash dishes", form: "keyword-last" });
 });
 
-test("a colon form works with a keyword that is the parent of a project: car: wash is car:maintainance", () => {
-  assert.deepEqual(parseDescription("car: wash", CAR), { project: "car:maintainance", task: "wash", form: "keyword-first", separatorAt: 3 });
-  assert.deepEqual(parseDescription("wash: car", CAR), { project: "car:maintainance", task: "wash", form: "keyword-last", separatorAt: 4 });
+test("a colon form with the keyword of a parent project gives the parent: car: wash is car", () => {
+  assert.deepEqual(parseDescription("car: wash", CAR), { project: "car", task: "wash", form: "keyword-first", separatorAt: 3 });
+  assert.deepEqual(parseDescription("wash: car", CAR), { project: "car", task: "wash", form: "keyword-last", separatorAt: 4 });
 });
 
 test("the comma tag wins over a colon: wash: car, kitchen is kitchen with the task wash: car", () => {
@@ -145,11 +145,22 @@ const CAR: Projects = new Map([
   ["car", ["car"]],
 ]);
 
-test("a keyword of a parent project matches the child, and the deepest project wins", () => {
-  assert.equal(detectProject("car", CAR), "car:maintainance");
-  assert.equal(detectProject("car wash", CAR), "car:maintainance");
-  assert.equal(parseDescription("car: wash", CAR).project, "car:maintainance");
-  assert.equal(parseDescription("wash, car", CAR).project, "car:maintainance");
+test("a keyword of a parent project gives the parent, not a child that only inherits it", () => {
+  assert.equal(detectProject("car", CAR), "car");
+  assert.equal(detectProject("car wash", CAR), "car");
+  assert.equal(parseDescription("car: wash", CAR).project, "car");
+  assert.equal(parseDescription("wash, car", CAR).project, "car");
+});
+
+test("a #a:b:c tag names the project exactly, even a child that inherits a keyword", () => {
+  assert.equal(parseDescription("wash, #car:maintainance", CAR).project, "car:maintainance");
+  assert.equal(parseDescription("wash, #car", CAR).project, "car");
+  assert.deepEqual(parseDescription("wash, #car:maintainance", CAR), { project: "car:maintainance", task: "wash", form: "tag", tagAt: 4 });
+});
+
+test("a #name tag that is not a project is an error: it must resolve exactly", () => {
+  expectThrows(() => parseDescription("wash, #car:nosuch", CAR), /is not a project/);
+  expectThrows(() => parseDescription("wash, #carr", CAR), /is not a project/);
 });
 
 test("a keyword with a colon matches the whole description, not its first part", () => {
@@ -242,4 +253,24 @@ test("a parent keyword shared by children is the parent, unless another project 
   assert.throws(() => detectProject("gym car", projects), /gym/);
   // A child named on its own still wins over the parent.
   assert.equal(detectProject("car car:b", projects), "car:b");
+});
+
+// ---- a project's name as the tag ------------------------------------------------------
+
+test("the comma tag may be the name of a project without keywords, ignoring case", () => {
+  const projects: Projects = new Map([["wash car", []], ...PROJECTS]);
+  assert.equal(parseDescription("walk, wash car", projects).project, "wash car");
+  assert.equal(parseDescription("walk, WASH CAR", projects).project, "wash car");
+});
+
+test("a name with dashes is also the tag with spaces: a-b is a b", () => {
+  const projects: Projects = new Map([["a-b", []]]);
+  assert.equal(parseDescription("walk, a b", projects).project, "a-b");
+  assert.equal(parseDescription("walk, a-b", projects).project, "a-b");
+});
+
+test("a tag that is neither a keyword nor a name is unknown, and a name without a comma is not a tag", () => {
+  const projects: Projects = new Map([["a-b", []]]);
+  assert.equal(parseDescription("walk, c d", projects).project, "unknown");
+  assert.equal(parseDescription("walk a b", projects).project, "unknown");
 });

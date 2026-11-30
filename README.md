@@ -33,7 +33,7 @@ Everything is computed in the browser. The days are stored on the device, in the
 
 - The first visit caches the app (a service worker). After that the app opens without a connection, and the days on the device are there.
 - Edits made offline are saved on the device. Sync waits for a connection.
-- iOS does not run background sync, so the app syncs when it is opened, when the connection comes back, and when you press **Sync now** in Settings. Without a connection the app says that changes are kept on the device.
+- iOS does not run background sync, so the app syncs when it is opened, when the connection comes back, and when you press **Sync now** or **Sync all** in Settings. Without a connection the app says that changes are kept on the device.
 - The browser may clear a site's data. Settings asks the browser to keep it, but keep an export backup as well (Settings > Export backup).
 
 ### Sync through a private repository
@@ -43,7 +43,7 @@ Sync keeps the day files in a private GitHub repository, `time-tracker-data` by 
 1. Create a private repository for the day files (for example `time-tracker-data`).
 2. Create a fine-grained personal access token on GitHub: resource owner your account, repository access only that repository, and the permission **Contents: Read and write**.
 3. In the app, open Settings, enter the GitHub owner and the repository name, paste the token, and press **Save settings**. The token is stored only in the browser of this device and is not shown again. **Forget token** removes it.
-4. Press **Sync now**. Each day file is compared with the copy on GitHub. A change on one side is copied to the other. The sync runs again each time the app opens.
+4. Press **Sync now** to sync the recent days: those dated in the last 7 days, at most the 5 newest, whichever is fewer. Press **Sync all** to sync every day file. The sync that runs when the app opens or the connection comes back is the recent one. Day files are found in the repository root and in the folders below it (`2026/11/…`), except in `in/` and `old/` and in dot folders. Each day file synced is compared with the copy on GitHub. A change on one side is copied to the other. The project database is synced in the same step, whichever button you press, as `projects.yml` in the same repository: a change on one side is copied to the other, and the file is never deleted. If both sides changed it, the GitHub version becomes the database and this device's version is kept on GitHub as `projects.conflict-<device>-<time>.yml`, so no project is lost.
 
 If the same day changed on two devices between two syncs, nothing is lost: the GitHub version stays as the day file, and this device's version is saved beside it as `<day>.conflict-<device>-<time>.md`. Open both, keep what you need, and delete the copy.
 
@@ -156,6 +156,8 @@ Errors exit with status 1 and name the offending line.
 
 `make save` only saves: it commits `data/` locally and pushes nothing. `make sync` runs `make save`, then pushes the current branch to GitLab (`origin`, no force), and copies `data/projects.yml` to the GitHub data repository (`time-tracker-data`, branch `main`) as one commit. Only that file goes to GitHub; day files never do, and nothing is force-pushed. A failure of either push is reported, the other push still runs, and `make sync` exits non-zero if either failed. `make sync-projects-github` does only the GitHub step.
 
+**Trying the web app's sync without GitHub.** `make fake-github` serves, on `127.0.0.1:8002`, a stand-in for the parts of the GitHub API that the sync uses, backed by a real git repository in `build/fake-github-data` that it fills with made-up days (in `year/month` folders) and a `projects.yml`. Every change a sync makes there is a commit, so `git -C build/fake-github-data log --stat` shows what was sent. In the app, open **Settings**, open **For testing**, set **GitHub API address** to `http://127.0.0.1:8002`, enter any owner and repository name and the token `fake-token`, save, and press **Sync now** or **Sync all**. Only an empty address (GitHub) or an address on this machine is accepted, so a token is never sent anywhere else. `e2e/fake-github.spec.ts` and `tests/fakeGithub.test.ts` run the same server.
+
 The copy is refused, and nothing changes on GitHub, when GitHub has a project the local file lacks, since pushing would delete it there. Merge the two files first, or set `SYNC_ALLOW_REMOVE=1` to allow the removal once.
 
 ## Project database and reports
@@ -213,7 +215,7 @@ Reordering entries: in the Editor's Entries table each row has an up and a down 
 
 ## Web editor
 
-`make editor` opens a local editor for the `.md` day files in `EDITOR_DIR` (default `data`). It runs on `127.0.0.1` and only reads and writes `.md` files in that folder. The same page is the web app above, with the files on disk instead of in the browser.
+`make editor` opens a local editor for the `.md` day files in `EDITOR_DIR` (default `data`). It runs on `127.0.0.1` and only reads and writes `.md` files in that folder and the folders below it, so days can be kept as `data/2025/11/20-11.md`. Folders that start with a dot, links, and the import staging folder `data/in` are not entered. `make import`, `make freeze`, `make reparse-check`, `make report` and `make rename-project` find files the same way; `make import` keeps the folders in OUT_DIR, so two days with the same name in different folders do not overwrite each other. The same page is the web app above, with the files on disk instead of in the browser.
 
 - **Plain text:** the whole file, with no restrictions.
 - **Entries:** a table with the start and end times worked out by the parser. Times, descriptions and projects are dropdowns with suggestions, and free text is still accepted. Choosing a project writes its first keyword, without a comma, at the end of the description after a comma (`wash dishes, kitchen`), or replaces the comma tag the description already has. A description that already gives the project is left alone. A project that is not in `projects.yml` yet is added there automatically, with its name as keyword; the file's existing text is kept. A reference such as `8` copies the description of the entry it points to, as in the parser, so choosing a project on it writes the copied text and the keyword into the line. You can also add an entry after another one, or delete one.

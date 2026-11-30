@@ -6,15 +6,17 @@
 // or the clock. A frozen file (see freeze.ts) is parsed with the projects of its snapshot and the year
 // of its freeze line, so it gives the same output whatever the clock and projects.yml say now.
 import { existsSync, globSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 import { PARSER_VERSION } from "../core/version";
 import { parseDay } from "../core/parser";
 import { findFrozenLine, FrozenMark, ConvertKey, shouldSkipConvert } from "../core/freeze";
 import { keywordsOf, loadDatabase } from "../core/reports";
+import { findFiles } from "./findFiles";
 import { readSnapshot, sha256Text } from "./freeze";
 
-export const DEFAULT_PATTERNS = ["*.md", "*.html"];
+// No patterns means every .md and .html file in the folder and the folders below it (see findFiles.ts).
+export const DEFAULT_PATTERNS: string[] = [];
 
 export interface ConvertOptions {
   patterns?: string[];
@@ -102,7 +104,11 @@ export function convertFolder(inDir: string, outDir: string, options: ConvertOpt
   mkdirSync(outDir, { recursive: true });
 
   const names = new Set<string>();
-  for (const pattern of options.patterns ?? DEFAULT_PATTERNS) {
+  const patterns = options.patterns?.length ? options.patterns : DEFAULT_PATTERNS;
+  if (patterns.length === 0) {
+    for (const name of findFiles(inDir, (file) => /\.(md|html)$/.test(file))) names.add(name);
+  }
+  for (const pattern of patterns) {
     for (const name of globSync(pattern, { cwd: inDir })) names.add(name);
   }
   const sources = [...names]
@@ -112,8 +118,10 @@ export function convertFolder(inDir: string, outDir: string, options: ConvertOpt
 
   const result: ConvertResult = { written: [], skipped: [], failed: [] };
   for (const source of sources) {
-    const target = join(outDir, `${basename(source, extname(source))}.json`);
+    const relative = source.slice(inDir.length).replace(/^[\\/]+/, "");
+    const target = join(outDir, relative.slice(0, relative.length - extname(relative).length) + ".json");
     try {
+      mkdirSync(dirname(target), { recursive: true });
       const text = readFileSync(source, "utf-8");
       const plan = planDay(text, options);
       if (shouldSkipConvert(previousKey(target), plan.key, options.force ?? false)) {

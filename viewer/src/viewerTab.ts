@@ -353,9 +353,18 @@ export function mountViewer(root: HTMLElement, shell: Shell): Controller {
   const listDays = async (): Promise<void> => {
     const days = byId("days");
     let entries: { name: string; failed: boolean }[] = [];
+    const dates: Record<string, string> = {};
     try {
       const result = await shell.days();
       entries = dayListEntries(result.files, result.errors);
+      for (const file of result.files) {
+        try {
+          const date = JSON.parse(file.text).date;
+          if (typeof date === "string") dates[file.name] = date;
+        } catch {
+          // no date: the name is searched
+        }
+      }
     } catch {
       entries = [];
     }
@@ -367,6 +376,7 @@ export function mountViewer(root: HTMLElement, shell: Shell): Controller {
       entries.map((entry) => entry.name),
       shell.selectedFile(),
       entries.filter((entry) => entry.failed).map((entry) => entry.name),
+      dates,
     );
     days.classList.remove("hidden");
   };

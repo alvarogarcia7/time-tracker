@@ -1,12 +1,14 @@
 // A day-file picker: a text box that filters the file names as you type, with a dropdown of the names
 // that match. Enter or a click chooses a file; Escape or leaving the box puts back the chosen name.
+import { dayMatches } from "@core/dayFiles";
 import { el } from "./dom";
 
 export interface FilePicker {
   element: HTMLElement;
   // The files to offer, and the one that is chosen now (shown in the box when it is not being typed in).
   // failed: the names among them that did not parse, marked "has errors".
-  setFiles(names: string[], selected: string | null, failed?: string[]): void;
+  // dates: the header date of each name that has one, so a search by date finds a file whatever it is called.
+  setFiles(names: string[], selected: string | null, failed?: string[], dates?: Record<string, string>): void;
 }
 
 export function filePicker(choose: (name: string) => void): FilePicker {
@@ -28,6 +30,7 @@ export function filePicker(choose: (name: string) => void): FilePicker {
 
   let names: string[] = [];
   let failedNames = new Set<string>();
+  let dateOf: Record<string, string> = {};
   let selected: string | null = null;
   let shown: string[] = [];
   let highlight = -1;
@@ -47,8 +50,8 @@ export function filePicker(choose: (name: string) => void): FilePicker {
     choose(name);
   };
   const refresh = (showAll: boolean) => {
-    const typed = showAll ? "" : input.value.trim().toLowerCase();
-    shown = names.filter((name) => !typed || name.toLowerCase().includes(typed));
+    const typed = showAll ? "" : input.value.trim();
+    shown = names.filter((name) => dayMatches(typed, { name, date: dateOf[name] }));
     list.replaceChildren();
     for (const name of shown) {
       const item = el("li", "suggestion", name);
@@ -105,8 +108,9 @@ export function filePicker(choose: (name: string) => void): FilePicker {
   wrap.append(input, toggle, list);
   return {
     element: wrap,
-    setFiles(next, current, failed = []) {
+    setFiles(next, current, failed = [], dates = {}) {
       names = next;
+      dateOf = dates;
       failedNames = new Set(failed);
       selected = current;
       if (document.activeElement !== input) input.value = current ?? "";

@@ -47,6 +47,7 @@ export const EDITOR_TEMPLATE = `
       <textarea id="plain-text" spellcheck="false" wrap="off" aria-label="day file text"></textarea>
       <div id="plain-projects" class="plain-side" aria-hidden="true"></div>
     </div>
+    <ul id="project-picker" class="suggestions hidden" role="listbox" aria-label="projects"></ul>
   </section>
 </div>
 `;

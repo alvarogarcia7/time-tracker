@@ -7,6 +7,12 @@ export interface DayFileInfo {
   date: string | null; // YYYY-MM-DD from the header, or null when the header is not a valid date
 }
 
+// A day file name from a request: relative, "/" separated (data/2025/11/20-11.md), no "." or ".." part,
+// no backslash and no empty part.
+export function isSafeRelative(name: string): boolean {
+  return name !== "" && !name.includes("\\") && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
 // The Viewer reads parser output JSON, so a Markdown day file dropped or picked there is not loaded:
 // the message says to choose that day from the folder's day list. Null for any other file.
 export function markdownPickMessage(name: string): string | null {
@@ -78,6 +84,51 @@ export function dayWithWeekday(date: string): string {
   const [year, month, day] = date.split("-").map(Number);
   const weekday = new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
   return `${weekday} ${date}`;
+}
+
+// Folders at the top of the data folder that hold imports, not days: the import staging folder and the
+// archive of accepted imports. Day files are not looked for in them.
+export const SKIPPED_TOP_FOLDERS = ["in", "old"];
+
+// Whether a path in the data folder or the data repository is a day file: a .md file at any depth, outside
+// the skipped top folders and the folders that start with a dot.
+export function isDayPath(path: string): boolean {
+  if (!path.endsWith(".md") || !isSafeRelative(path)) return false;
+  const parts = path.split("/");
+  if (parts.length > 1 && SKIPPED_TOP_FOLDERS.includes(parts[0])) return false;
+  return !parts.slice(0, -1).some((part) => part.startsWith("."));
+}
+
+// Whether a typed search finds a day file. Text finds it when the name contains the text. A date
+// (2026/11, 2026-11, 2026/11 30, 2026-11-30) finds the days of that month, or that day, whatever the file
+// is called: by the date in its header when it has one (`date`), else by the date its path or name says
+// (2026/11/30.md, 2026-11-30.md, Toggl-30-11.md in a 2026/11 folder).
+export function dayMatches(query: string, entry: { name: string; date?: string | null }): boolean {
+  const typed = query.trim().toLowerCase();
+  if (!typed) return true;
+  const name = entry.name.toLowerCase();
+  if (name.includes(typed)) return true;
+  const asked = /^(\d{4})\s*[/\-._ ]\s*(\d{1,2})(?:\s*[/\-._ ]\s*(\d{1,2}))?$/.exec(typed);
+  if (!asked) return false;
+  const [year, month, day] = [Number(asked[1]), Number(asked[2]), asked[3] === undefined ? null : Number(asked[3])];
+  return datesOf(entry).some((found) => found.year === year && found.month === month && (day === null || found.day === day));
+}
+
+function datesOf(entry: { name: string; date?: string | null }): { year: number; month: number; day: number | null }[] {
+  const fromHeader = /^(\d{4})-(\d{2})-(\d{2})$/.exec(entry.date ?? "");
+  if (fromHeader) return [{ year: Number(fromHeader[1]), month: Number(fromHeader[2]), day: Number(fromHeader[3]) }];
+  const name = entry.name;
+  const found: { year: number; month: number; day: number | null }[] = [];
+  for (const m of name.matchAll(/(\d{4})[-_.](\d{1,2})[-_.](\d{1,2})/g)) found.push({ year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) });
+  const folder = /(?:^|\/)(\d{4})\/(\d{1,2})\//.exec(name);
+  if (folder) {
+    const base = name.slice(name.lastIndexOf("/") + 1);
+    const dayMonth = /(\d{1,2})[-_.](\d{1,2})/.exec(base); // dd-mm in the file name
+    const dayOnly = /(\d{1,2})/.exec(base);
+    const day = dayMonth && Number(dayMonth[2]) === Number(folder[2]) ? Number(dayMonth[1]) : dayOnly ? Number(dayOnly[1]) : null;
+    found.push({ year: Number(folder[1]), month: Number(folder[2]), day });
+  }
+  return found;
 }
 
 // The Viewer's day list: the files that parse and the day files that fail, sorted by name, each marked

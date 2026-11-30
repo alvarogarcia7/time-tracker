@@ -1,10 +1,11 @@
 // The parts of the installed web app that the editor page does not know about: the settings that
 // the sync needs, the sync itself, the offline support (service worker), and the notice bar.
-import { githubRepo } from "@core/github";
+import { apiBase, githubRepo } from "@core/github";
 import { serialised } from "@core/serial";
-import { syncDays, SyncOutcome } from "@core/sync";
+import { recentDays, syncDays, SyncOutcome } from "@core/sync";
+import { DatabaseOutcome, syncDatabase } from "@core/syncDatabase";
 import type { Shell } from "../shell";
-import { IdbStore, syncLocal } from "./idb";
+import { databaseLocal, IdbStore, syncLocal } from "./idb";
 
 export const DEFAULT_REPO = "time-tracker-data";
 export const OFFLINE_NOTE_KEY = "time-parser-offline-note-seen";
@@ -14,6 +15,7 @@ export interface Settings {
   repo: string;
   token: string;
   device: string;
+  api: string; // empty is GitHub; a local address only to test (see apiBase)
 }
 
 // Settings are in IndexedDB on this device. The token is never shown again once saved.
@@ -29,8 +31,18 @@ export async function loadSettings(store: IdbStore): Promise<Settings> {
     owner: (await store.getSetting("owner")) ?? "",
     repo: (await store.getSetting("repo")) ?? DEFAULT_REPO,
     token: (await store.getSetting("token")) ?? "",
+    api: (await store.getSetting("api")) ?? "",
     device,
   };
+}
+
+export function describeDatabase(outcome: DatabaseOutcome): string {
+  if (outcome.action === "pushed") return "projects.yml sent.";
+  if (outcome.action === "pulled") return "projects.yml received.";
+  if (outcome.action === "conflict") {
+    return `projects.yml changed on two devices. The GitHub version is the database; this device's version is kept on GitHub as ${outcome.copy}.`;
+  }
+  return "";
 }
 
 export function describeOutcome(outcome: SyncOutcome): string {
@@ -50,15 +62,32 @@ export function describeOutcome(outcome: SyncOutcome): string {
 
 // Runs one sync when a token and an owner are saved. Offline, the changes stay on this device.
 // Every failure, including a failed read of the settings, comes back as a message, never a rejection.
-async function runSync(store: IdbStore, shell: Shell): Promise<{ message: string; isError: boolean }> {
+async function runSync(store: IdbStore, shell: Shell, scope: SyncScope): Promise<{ message: string; isError: boolean }> {
   try {
     const settings = await loadSettings(store);
     if (!settings.token || !settings.owner) return { message: "Sync is off until you save the owner and a token in Settings.", isError: false };
     if (!navigator.onLine) return { message: "Offline: changes are kept on this device and sync when you are online.", isError: false };
-    const remote = githubRepo({ owner: settings.owner, repo: settings.repo, token: settings.token });
-    const outcome = await syncDays(syncLocal(store), remote, { device: settings.device, now: new Date() });
-    if (outcome.pulled.length || outcome.conflicts.length || outcome.removed.length) shell.dataChanged();
-    return { message: describeOutcome(outcome), isError: outcome.errors.length > 0 || outcome.conflicts.length > 0 };
+    const remote = githubRepo({ owner: settings.owner, repo: settings.repo, token: settings.token, api: apiBase(settings.api) });
+    const now = new Date();
+    const local = syncLocal(store);
+    let only: string[] | undefined;
+    if (scope === "recent") {
+      // The newest days only; the project database below is synced either way.
+      only = recentDays(await local.list(), (await remote.list()).map((file) => file.name), now);
+    }
+    const outcome = await syncDays(local, remote, { device: settings.device, now, only });
+    let database: DatabaseOutcome = { action: "none" };
+    let databaseError = "";
+    try {
+      database = await syncDatabase(databaseLocal(store), remote, { device: settings.device, now: new Date() });
+    } catch (err) {
+      databaseError = `projects.yml: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    if (outcome.pulled.length || outcome.conflicts.length || outcome.removed.length || database.action === "pulled" || database.action === "conflict") {
+      shell.dataChanged();
+    }
+    const message = [scope === "recent" ? `Recent days: ${describeOutcome(outcome)}` : describeOutcome(outcome), describeDatabase(database), databaseError].filter(Boolean).join(" ");
+    return { message, isError: outcome.errors.length > 0 || outcome.conflicts.length > 0 || database.action === "conflict" || databaseError !== "" };
   } catch (err) {
     return { message: `Sync failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
   }
@@ -66,8 +95,12 @@ async function runSync(store: IdbStore, shell: Shell): Promise<{ message: string
 
 // Every sync goes through one queue, so the open-time sync, the reconnect and the button never overlap.
 const queue = serialised();
-export function syncNow(store: IdbStore, shell: Shell): Promise<{ message: string; isError: boolean }> {
-  return queue(() => runSync(store, shell));
+// "recent" (the default) syncs the last week of days, at most 5 files, and the project database; "all"
+// syncs every day file too.
+export type SyncScope = "recent" | "all";
+
+export function syncNow(store: IdbStore, shell: Shell, scope: SyncScope = "recent"): Promise<{ message: string; isError: boolean }> {
+  return queue(() => runSync(store, shell, scope));
 }
 
 // ---- the notice bar ----------------------------------------------------------------

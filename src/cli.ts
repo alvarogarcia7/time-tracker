@@ -9,16 +9,19 @@
 //   node dist/cli.js report DATA_DIR --db DB [--period P] [--from D] [--to D] [--project N]... [--prefix P]... [--category C] [--format text|json]
 //   node dist/cli.js suggest DATA_DIR --db DB
 //   node dist/cli.js rename-project DATA_DIR --db DB --from NAME --to NAME [--dry-run] [--accept-changes]
+//   node dist/cli.js assign-project DATA_DIR --db DB --tag WORD --project NAME [--accept-changes]
 //   node dist/cli.js editor FOLDER [--db DB] [--viewer DIR] [--backups DIR] [--host H] [--port N]
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { DEFAULT_PATTERNS, convertFolder } from "./node/batch";
+import { findFiles } from "./node/findFiles";
 import { dayFilesInRange, freezeFile, reparseCheck, snapshotsDirFor } from "./node/freeze";
 import { createEditorServer, Workspace } from "./node/editorServer";
 import { loadDatabaseFile, syncSuggestions } from "./node/projectsFile";
 import { renameProject } from "./node/renameProject";
+import { assignProject } from "./node/assignProject";
 import { parseDay } from "./core/parser";
 import { PERIODS, buildReport, checkSelection, LoadedDay, recordsFromFiles, unregisteredSuggestions, keywordsOf } from "./core/reports";
 import { CATEGORIES } from "./core/reports";
@@ -41,6 +44,8 @@ const USAGE = `usage: node dist/cli.js <command> [arguments]
   suggest DATA_DIR --db DB                       add unregistered projects to the database
   rename-project DATA_DIR --db DB --from A --to B [--dry-run] [--accept-changes]
                                                  rename a project and its sub-projects, with a report before and after
+  assign-project DATA_DIR --db DB --tag T --project P [--accept-changes]
+                                                 write #P in place of the comma tag T of the entries, so they name P exactly
   editor FOLDER [--db DB] [--port N]             web editor for the day files`;
 
 const splitList = (values: string[] | undefined): string[] =>
@@ -48,9 +53,7 @@ const splitList = (values: string[] | undefined): string[] =>
 
 function jsonFiles(dataDir: string): LoadedDay[] {
   if (!statSync(dataDir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dataDir}: not a folder`);
-  return readdirSync(dataDir)
-    .filter((name) => name.endsWith(".json") && statSync(join(dataDir, name)).isFile())
-    .sort()
+  return findFiles(dataDir, (name) => name.endsWith(".json"))
     .map((name) => ({ name, text: readFileSync(join(dataDir, name), "utf-8") }));
 }
 
@@ -184,6 +187,20 @@ function command(name: string, args: string[]): number {
         throw new UsageError(`--from and --to are required: the project to rename and its new name\nprojects in ${dbPath}:\n${projects.join("\n")}`);
       }
       const outcome = renameProject({ dataDir, dbPath, from: values.from, to: values.to, dryRun: values["dry-run"], acceptChanges: values["accept-changes"] });
+      process.stdout.write(outcome.lines.join("\n") + "\n");
+      return outcome.ok ? 0 : 1;
+    }
+    case "assign-project": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: { db: { type: "string" }, tag: { type: "string" }, project: { type: "string" }, "accept-changes": { type: "boolean", default: false } },
+      });
+      const dataDir = positionals[0];
+      if (!dataDir) throw new UsageError("assign-project needs DATA_DIR");
+      const dbPath = requireOption(values.db, "db");
+      if (!values.tag || !values.project) throw new UsageError("--tag and --project are required: the comma tag to replace and the exact project name");
+      const outcome = assignProject({ dataDir, dbPath, tag: values.tag, project: values.project, acceptChanges: values["accept-changes"] });
       process.stdout.write(outcome.lines.join("\n") + "\n");
       return outcome.ok ? 0 : 1;
     }

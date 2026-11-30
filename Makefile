@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install check build cli test run e2e site serve icons samples check-samples view import freeze reparse-check report rename-project sync-projects viewer-build editor clean notes-clone notes-sync notes-select notes-import-review-commit notes-keep-local notes-take-incoming
+.PHONY: help install check build cli test run e2e site serve icons samples check-samples view import freeze reparse-check report rename-project assign-project sync-projects viewer-build editor clean notes-clone notes-sync notes-select notes-import-review-commit notes-keep-local notes-take-incoming
 
 FILE ?= tests/fixtures/sample/day.md
 PROJECTS ?= data/projects.yml
@@ -86,7 +86,7 @@ check-samples: ## Compare each sample's output with tests/fixtures/sample/expect
 view: cli ## Show a parser output JSON as text (JSON=path, VIEW=all|entries|projects)
 	$(NODE) view $(JSON) --view $(VIEW)
 
-import: cli ## Convert every IN_DIR/*.md and *.html to OUT_DIR/<name>.json (PROJECTS and YEAR apply; PATTERN overrides the files; unchanged files are skipped, FORCE=1 parses all)
+import: cli ## Convert every .md and .html in IN_DIR and the folders below it to OUT_DIR/<same path>.json (PROJECTS and YEAR apply; PATTERN overrides the files; unchanged files are skipped, FORCE=1 parses all)
 	$(NODE) convert $(IN_DIR) $(OUT_DIR) $(if $(PATTERN),--pattern "$(PATTERN)") --year $(YEAR) $(if $(wildcard $(PROJECTS)),--projects $(PROJECTS)) $(if $(FORCE),--force)
 
 freeze: cli ## Freeze FILE, or every day in DATA_DIR from FROM to TO (DB: project database; UNFREEZE=1 removes the freeze line)
@@ -118,7 +118,12 @@ sync: save ## Save, then push the current branch to GitLab (origin) and projects
 
 sync-projects-github: ## Copy DB (projects.yml) to the GitHub data repository only; refuses to delete projects there
 	node scripts/sync-projects-github.mjs $(DB)
-.PHONY: save sync sync-projects-github
+.PHONY: save sync sync-projects-github fake-github
+
+FAKE_GITHUB_DIR ?= build/fake-github-data
+FAKE_GITHUB_PORT ?= 8002
+fake-github: ## Serve a local stand-in for the GitHub API over a real git repository with made-up days (FAKE_GITHUB_DIR, FAKE_GITHUB_PORT; token fake-token)
+	node scripts/fake-github.mjs $(FAKE_GITHUB_DIR) --port $(FAKE_GITHUB_PORT) --seed
 
 notes-import-review-commit: cli ## Import the selected notes in IMPORT_DIR (data/in/latest by default), write REPORT.txt, and commit
 	@echo "" > errors.txt
@@ -141,13 +146,16 @@ report: cli ## Hours report from DATA_DIR (DB, PERIOD=daily|weekly|monthly|quart
 rename-project: cli ## Rename project FROM to TO (and its sub-projects) in DB, with a report before and after; DRY_RUN=1 changes nothing, ACCEPT=1 writes despite listed problems
 	$(NODE) rename-project $(DATA_DIR) --db $(DB) $(if $(FROM),--from "$(FROM)") $(if $(TO),--to "$(TO)") $(if $(DRY_RUN),--dry-run) $(if $(ACCEPT),--accept-changes)
 
+assign-project: cli ## Write #PROJECT in place of the comma tag TAG of the entries in DATA_DIR, so they name PROJECT exactly; a dry run unless ACCEPT=1 writes the day files
+	$(NODE) assign-project $(DATA_DIR) --db $(DB) $(if $(TAG),--tag "$(TAG)") $(if $(PROJECT),--project "$(PROJECT)") $(if $(ACCEPT),--accept-changes)
+
 sync-projects: cli ## Add projects found in DATA_DIR but not in DB to DB, as comments to accept
 	$(NODE) suggest $(DATA_DIR) --db $(DB)
 
 viewer-build: ## Build the page the editor serves (viewer/dist/app.js)
 	npm run build:viewer
 
-editor: build ## Open the web editor for the .md files in EDITOR_DIR (DB=project database; Ctrl-C to stop)
+editor: build ## Open the web editor for the .md files in EDITOR_DIR and the folders below it (DB=project database; Ctrl-C to stop)
 	@(sleep 1; if command -v xdg-open >/dev/null; then xdg-open $(EDITOR_URL) 2>/dev/null; elif command -v open >/dev/null; then open $(EDITOR_URL); else false; fi) || echo "Open $(EDITOR_URL) in a browser" &
 	$(NODE) editor $(EDITOR_DIR) $(if $(wildcard $(DB)),--db $(DB)) --port $(EDITOR_PORT)
 

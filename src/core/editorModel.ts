@@ -1,7 +1,7 @@
 // Editing rules for the day files, without any DOM. The text is the only source of truth:
 // every change rebuilds a line of text, and the entries view reads the text back.
 import { Database, detectProjectInDb, keywordsOf } from "./reports";
-import { ancestorsOf, parseDescription } from "./description";
+import { parseDescription } from "./description";
 import { UNKNOWN_PROJECT } from "./summary";
 
 export interface TaskLine {
@@ -196,12 +196,16 @@ function joinTag(text: string, keyword: string): string {
 // the project comes from that tag (or from a keyword found in the text). The keyword must not hold a comma,
 // which would split the tag. A description that already gives the project is unchanged. A comma tag that
 // gives another project, or none, is replaced; any other description gets ", keyword" at its end.
+// The word that writes a project in a comma tag: its own keyword without a comma, else its name. A keyword of a
+// project above it is not used: the parser gives that keyword to the deepest project it can, not to this one.
+export function tagKeyword(project: string, db: Database): string | undefined {
+  const own = (db.get(project)?.keywords ?? []).find((word) => !word.includes(","));
+  return own ?? (project.includes(",") ? undefined : project);
+}
+
 export function withProject(description: string, project: string, db: Database): ProjectChange {
   if (!db.has(project)) return { error: `${project} is not in the project database; add it there first` };
-  // A keyword without a comma. Its own keywords come first, then those of the projects above it:
-  // car:maintainance has the keyword car of project car, which also matches it.
-  const candidates = [project, ...ancestorsOf(project)].flatMap((name) => db.get(name)?.keywords ?? []);
-  const keyword = candidates.find((word) => !word.includes(","));
+  const keyword = tagKeyword(project, db);
   if (!keyword) return { error: `${project} has no keyword without ','; add one to the project database` };
   let current: ReturnType<typeof parseDescription>;
   try {
@@ -210,9 +214,11 @@ export function withProject(description: string, project: string, db: Database):
     return { error: err instanceof Error ? err.message : String(err) };
   }
   if (current.project === project) return { description };
+  // The task stays as it is: a colon form (gym: wash) keeps its keyword out of the task, so only the task is kept.
+  const colon = current.form === "keyword-first" || current.form === "keyword-last";
   const next = current.form === "tag" && current.tagAt !== undefined
     ? joinTag(description.slice(0, current.tagAt), keyword)
-    : joinTag(description, keyword);
+    : joinTag(colon ? current.task : description, keyword);
   try {
     if (detectProjectInDb(next, db) !== project) {
       return { error: `the description would not give ${project}; edit it by hand` };
@@ -221,6 +227,90 @@ export function withProject(description: string, project: string, db: Database):
     return { error: err instanceof Error ? err.message : String(err) };
   }
   return { description: next };
+}
+
+// The description of an entry after its task is typed in the box that shows only the task, without the project.
+// A task that gives a project of its own is kept as written. Otherwise the new task goes where the old one was,
+// so the form it was written in is kept, and when that no longer gives the project, withProject adds it back.
+export function withTask(description: string, task: string, project: string, value: string, db: Database): ProjectChange {
+  try {
+    if (detectProjectInDb(value, db) !== UNKNOWN_PROJECT) return { description: value };
+    const at = description.indexOf(task);
+    if (at >= 0) {
+      const kept = description.slice(0, at) + value + description.slice(at + task.length);
+      if (detectProjectInDb(kept, db) === project) return { description: kept };
+    }
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  return withProject(value, project, db);
+}
+
+// Where the project picker works: the description of an entry, at the caret. The comma tag is the text after the
+// last comma before the caret, and a project goes there in place of the text typed after the comma (tag). With no
+// comma before the caret, the project is added at the caret as ", keyword", as withProject writes it.
+interface PickerSpot {
+  start: number; // the offset the text from here to end is replaced with
+  end: number;
+  tag: boolean; // whether the text after a comma is being typed
+  query: string; // the text typed for the match
+}
+
+function pickerSpot(text: string, caret: number): PickerSpot | null {
+  const lineStart = text.lastIndexOf("\n", caret - 1) + 1;
+  const lineEnd = text.indexOf("\n", caret);
+  const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+  const parsed = classify(line);
+  if (parsed.kind !== "task") return null;
+  // The description starts after the time, which is the first word after the bullet and checkbox.
+  const timeAt = line.indexOf(parsed.time, parsed.prefix.length);
+  const descriptionAt = parsed.description === "" ? line.length : line.indexOf(parsed.description, timeAt + parsed.time.length);
+  const inLine = caret - lineStart;
+  if (inLine < descriptionAt) return null;
+  const before = line.slice(0, inLine);
+  const comma = before.lastIndexOf(",");
+  if (comma >= descriptionAt) {
+    // The tag runs to the next comma or the end of the line, so a tag that is replaced leaves no text behind.
+    const after = line.indexOf(",", inLine);
+    const tagEnd = after === -1 ? line.length : after;
+    return {
+      start: lineStart + comma + 1,
+      end: lineStart + tagEnd,
+      tag: true,
+      query: before.slice(comma + 1).trim(),
+    };
+  }
+  return { start: caret, end: caret, tag: false, query: before.slice(descriptionAt).trim() };
+}
+
+// The text the project picker matches, or null when the caret is not in an entry's description.
+export function pickerQuery(text: string, caret: number): string | null {
+  return pickerSpot(text, caret)?.query ?? null;
+}
+
+// Whether the caret is in the comma tag of an entry's description, where a project goes.
+export function pickerTagged(text: string, caret: number): boolean {
+  return pickerSpot(text, caret)?.tag ?? false;
+}
+
+// The text with a project set at the caret, and the caret after it: the full project name is written in the tag. The line is
+// checked as the parser will read it (verifyProjectChange), so a project that the description would not give is refused.
+export function insertProject(
+  text: string,
+  caret: number,
+  project: string,
+  db: Database,
+): { text?: string; caret?: number; error?: string } {
+  const spot = pickerSpot(text, caret);
+  if (!spot) return { error: "put the caret in an entry's description to pick a project" };
+  // The full project name is written, whatever keywords the project has: the parser reads a name as its own match.
+  if (project.includes(",")) return { error: `${project} has a comma in its name, so it cannot be written in a tag` };
+  const insert = spot.tag ? ` ${project}` : `, ${project}`;
+  const next = text.slice(0, spot.start) + insert + text.slice(spot.end);
+  const index = text.slice(0, spot.start).split("\n").length - 1;
+  const problem = verifyProjectChange(splitLines(text), splitLines(next), index, project, db);
+  if (problem !== null) return { error: problem };
+  return { text: next, caret: spot.start + insert.length };
 }
 
 // Checks a change to one line before it is applied: only the line at index may change, and on that line the

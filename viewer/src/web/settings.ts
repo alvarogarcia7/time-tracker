@@ -5,6 +5,7 @@ import { fileStamp } from "@core/hash";
 import type { Controller, Shell } from "../shell";
 import type { SettingsMount } from "../app";
 import { DATABASE_NAME, DEFAULT_DATABASE, IdbStore } from "./idb";
+import { apiBase, DEFAULT_API } from "@core/github";
 import { DEFAULT_REPO, loadSettings, showNotice, syncNow } from "./host";
 
 const TEMPLATE = `
@@ -23,9 +24,16 @@ const TEMPLATE = `
     <label>Token <input id="set-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="paste the token"></label>
     <label>This device's name <input id="set-device" type="text" autocomplete="off" spellcheck="false"></label>
   </div>
+  <details class="small">
+    <summary>For testing</summary>
+    <div class="field-row">
+      <label>GitHub API address <input id="set-api" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="empty: GitHub; or http://127.0.0.1:8002"></label>
+    </div>
+  </details>
   <div class="field-row">
     <button id="set-save" type="button" class="primary-button">Save settings</button>
     <button id="set-sync" type="button" class="button">Sync now</button>
+    <button id="set-sync-all" type="button" class="button">Sync all</button>
     <button id="set-forget" type="button" class="button">Forget token</button>
   </div>
   <p id="set-status" class="small" role="status"></p>
@@ -82,6 +90,7 @@ export function mountSettings(store: IdbStore): SettingsMount {
     const repoInput = byId<HTMLInputElement>("set-repo");
     const tokenInput = byId<HTMLInputElement>("set-token");
     const deviceInput = byId<HTMLInputElement>("set-device");
+    const apiInput = byId<HTMLInputElement>("set-api");
     const copiesList = byId<HTMLElement>("copies-list");
     const copiesEmpty = byId<HTMLElement>("copies-empty");
     let exported: Blob | null = null;
@@ -124,6 +133,7 @@ export function mountSettings(store: IdbStore): SettingsMount {
       ownerInput.value = settings.owner;
       repoInput.value = settings.repo;
       deviceInput.value = settings.device;
+      apiInput.value = settings.api;
       tokenInput.value = "";
       tokenInput.placeholder = settings.token ? "a token is saved on this device" : "paste the token";
       byId<HTMLButtonElement>("set-forget").disabled = !settings.token;
@@ -132,6 +142,13 @@ export function mountSettings(store: IdbStore): SettingsMount {
     byId<HTMLButtonElement>("set-save").addEventListener("click", async () => {
       const owner = ownerInput.value.trim();
       if (!owner) return say(status, "Enter the GitHub owner of the data repository.", true);
+      let api: string;
+      try {
+        api = apiBase(apiInput.value);
+      } catch (err) {
+        return say(status, err instanceof Error ? err.message : String(err), true);
+      }
+      await store.setSetting("api", api === DEFAULT_API ? "" : api);
       await store.setSetting("owner", owner);
       await store.setSetting("repo", repoInput.value.trim() || DEFAULT_REPO);
       await store.setSetting("device", deviceInput.value.trim() || "device");
@@ -140,15 +157,17 @@ export function mountSettings(store: IdbStore): SettingsMount {
       say(status, "Settings saved on this device.");
     });
 
-    byId<HTMLButtonElement>("set-sync").addEventListener("click", async () => {
-      say(status, "Syncing...");
-      try {
-        const result = await syncNow(store, shell);
-        say(status, result.message, result.isError);
-      } catch (err) {
-        say(status, `Sync failed: ${err instanceof Error ? err.message : String(err)}`, true);
-      }
-    });
+    for (const [id, scope] of [["set-sync", "recent"], ["set-sync-all", "all"]] as const) {
+      byId<HTMLButtonElement>(id).addEventListener("click", async () => {
+        say(status, "Syncing...");
+        try {
+          const result = await syncNow(store, shell, scope);
+          say(status, result.message, result.isError);
+        } catch (err) {
+          say(status, `Sync failed: ${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      });
+    }
 
     byId<HTMLButtonElement>("set-forget").addEventListener("click", async () => {
       await store.deleteSetting("token");

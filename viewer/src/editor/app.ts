@@ -38,6 +38,10 @@ import {
   splitLines,
   verifyProjectChange,
   withProject,
+  withTask,
+  insertProject,
+  pickerQuery,
+  pickerTagged,
 } from "@core/editorModel";
 import { continueTask, matchingProjects } from "@core/mobileEditor";
 
@@ -595,7 +599,14 @@ function timeOptions(): string[] {
 // Descriptions, and start times to refer to an earlier entry with.
 function descriptionOptions(): string[] {
   const starts = state.good.map((entry) => entry.start);
-  return [...new Set([...state.good.map((entry) => entry.description), ...starts, ...state.vocabulary])].filter(Boolean);
+  return [...new Set([...state.good.map((entry) => boxedTask(entry) ?? entry.description), ...starts, ...state.vocabulary])].filter(Boolean);
+}
+
+// The task an entry's description box shows: its description without the project, which the project cell shows.
+// A reference, an entry with no known project and an entry that does not parse show the text as written.
+function boxedTask(entry: DayEntry | undefined): string | undefined {
+  if (!entry || entry.reference || entry.project === UNKNOWN_PROJECT || entry.task === undefined) return undefined;
+  return entry.task;
 }
 
 // ---- entries view -----------------------------------------------------------
@@ -713,9 +724,7 @@ function entryRow(lines: string[], index: number, time: string, description: str
   const descriptionCell = el("td");
   descriptionCell.dataset.col = "description";
   descriptionCell.append(
-    combobox(description, descriptionOptions, (value) =>
-      setText(setTask(lines, index, { description: value }).join("\n")),
-    ),
+    combobox(boxedTask(entry) ?? description, descriptionOptions, (value) => changeTask(lines, index, value)),
   );
   if (entry?.reference) descriptionCell.append(el("div", "muted small", `copies ${entry.description}`));
   if (failed) descriptionCell.append(el("div", "error small", failed.error));
@@ -821,6 +830,24 @@ async function moveRow(lines: string[], index: number, direction: -1 | 1): Promi
   showStatus(moved.notice, false);
 }
 
+// Sets the task of an entry from its description box. The box has no project, so the project is put back with the
+// new task (see withTask); a change that would lose it is refused.
+function changeTask(lines: string[], index: number, value: string): void {
+  const entry = entryAt(index);
+  const task = boxedTask(entry);
+  let description = value;
+  if (entry && task !== undefined) {
+    const change = withTask(entry.description, task, entry.project, value, state.db ?? new Map());
+    if (change.error !== undefined || change.description === undefined) {
+      showStatus(change.error ?? "could not set the description", true);
+      render();
+      return;
+    }
+    description = change.description;
+  }
+  setText(setTask(lines, index, { description }).join("\n"));
+}
+
 function projectCell(lines: string[], index: number, description: string): HTMLElement {
   const cell = el("td", "project-cell");
   const { project, error } = projectOf(entryAt(index)?.description ?? description);
@@ -863,10 +890,7 @@ async function chooseProject(lines: string[], index: number, value: string): Pro
   const base = entryAt(index)?.description ?? parsed.description;
   const created = Boolean(value) && !state.db?.has(value);
   if (created) {
-    // A name typed in the cell is a new project: ask first, naming the projects it may have been meant for.
-    const similar = matchingProjects([...(state.db?.keys() ?? [])], value, 3);
-    const hint = similar.length ? ` Did you mean ${similar.join(", ")}?` : "";
-    if (!confirm(`Add “${value}” as a new project?${hint}`)) {
+    if (!confirmNewProject(value)) {
       render();
       return;
     }
@@ -960,6 +984,122 @@ async function reveal(name: string, line: number): Promise<void> {
   area.setSelectionRange(start, start + (lines[line - 1]?.length ?? 0));
 }
 
+// ---- project picker (plain view) ---------------------------------------------
+
+// Ctrl+Space in the plain text opens the projects that match the text at the caret. A name that is not a project
+// yet is the last item, to create it. The list stays open while the text is typed, and closes on Escape or a blur.
+interface PickerItem {
+  project: string;
+  create: boolean;
+}
+
+// auto: the list opened by itself while a project name is typed after a comma. It shows only the matches, and the
+// create item only when none match, so that it does not offer a new project for every letter typed.
+let picker: { items: PickerItem[]; highlight: number; auto: boolean } | null = null;
+
+function pickerItems(query: string, auto: boolean): PickerItem[] {
+  const names = [...(state.db?.keys() ?? [])];
+  const matches = matchingProjects(names, query, names.length).map((project) => ({ project, create: false }));
+  const exact = names.some((name) => name.toLowerCase() === query.toLowerCase());
+  if (!query || exact || (auto && matches.length > 0)) return matches;
+  return [...matches, { project: query, create: true }];
+}
+
+// Ctrl+Space or Ctrl+. (auto is false) opens the list anywhere in an entry's description.
+function openPicker(area: HTMLTextAreaElement, auto = false): void {
+  if (pickerQuery(area.value, area.selectionStart) === null) {
+    if (!auto) showStatus("Put the caret in an entry's description to pick a project.", true);
+    return;
+  }
+  picker = { items: [], highlight: 0, auto };
+  refreshPicker(area);
+}
+
+// Lists the items for the text at the caret, and closes the list when the caret has left a description, or, for
+// the automatic list, has left a comma tag or has no name typed yet.
+function refreshPicker(area: HTMLTextAreaElement): void {
+  const query = pickerQuery(area.value, area.selectionStart);
+  if (!picker || query === null) return closePicker();
+  if (picker.auto && (!pickerTagged(area.value, area.selectionStart) || query === "")) return closePicker();
+  const items = pickerItems(query, picker.auto);
+  picker = { items, highlight: 0, auto: picker.auto };
+  const list = byId("project-picker");
+  list.replaceChildren();
+  items.forEach((item) => {
+    const row = el("li", "suggestion", item.create ? `Create “${item.project}” as a new project` : item.project);
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      void pickProject(item, area);
+    });
+    list.append(row);
+  });
+  list.classList.toggle("hidden", items.length === 0);
+  placePicker(area);
+  paintPicker();
+}
+
+function paintPicker(): void {
+  Array.from(byId("project-picker").children).forEach((node, index) => node.classList.toggle("active", index === picker?.highlight));
+}
+
+// Right below the line the caret is on, at the caret's column; above that line when there is no room below.
+// The text is a monospace font with a fixed line height, so the caret's place is worked out from the text.
+function placePicker(area: HTMLTextAreaElement): void {
+  const list = byId("project-picker");
+  const box = area.getBoundingClientRect();
+  const style = getComputedStyle(area);
+  const lineHeight = parseFloat(style.lineHeight);
+  const context = document.createElement("canvas").getContext("2d");
+  if (context) context.font = style.font;
+  const charWidth = context?.measureText("0").width ?? 8;
+  const caret = area.selectionStart;
+  const line = area.value.slice(0, caret).split("\n").length - 1;
+  const column = caret - (area.value.lastIndexOf("\n", caret - 1) + 1);
+  const lineBottom = box.top + parseFloat(style.paddingTop) + (line + 1) * lineHeight - area.scrollTop;
+  const left = box.left + parseFloat(style.paddingLeft) + column * charWidth - area.scrollLeft;
+  const height = Math.min(list.scrollHeight, 240);
+  const below = lineBottom + height + 2 <= window.innerHeight;
+  list.style.position = "fixed";
+  list.style.left = `${Math.max(8, Math.min(left, window.innerWidth - 248))}px`;
+  list.style.right = "auto";
+  list.style.minWidth = "240px";
+  list.style.top = `${below ? lineBottom + 2 : Math.max(0, lineBottom - lineHeight - height - 2)}px`;
+}
+
+function closePicker(): void {
+  picker = null;
+  const list = byId("project-picker");
+  list.classList.add("hidden");
+  list.replaceChildren();
+}
+
+// A name that is not a project yet is added only when the user confirms it, naming the projects it may have been
+// meant for. The confirm dialog takes Enter and Escape, so it works from the keyboard as well.
+function confirmNewProject(name: string): boolean {
+  const similar = matchingProjects([...(state.db?.keys() ?? [])], name, 3);
+  const hint = similar.length ? ` Did you mean ${similar.join(", ")}?` : "";
+  return confirm(`Add “${name}” as a new project?${hint}`);
+}
+
+// Sets the chosen project at the caret. A new project is created first, and is then set like the others.
+async function pickProject(item: PickerItem, area: HTMLTextAreaElement): Promise<void> {
+  closePicker();
+  if (item.create && (!confirmNewProject(item.project) || !(await createProject(item.project)))) {
+    area.focus();
+    return;
+  }
+  const change = insertProject(area.value, area.selectionStart, item.project, state.db ?? new Map());
+  if (change.error !== undefined || change.text === undefined || change.caret === undefined) {
+    showStatus(change.error ?? "could not set the project", true);
+    return;
+  }
+  setText(change.text);
+  area.value = change.text;
+  area.setSelectionRange(change.caret, change.caret);
+  area.focus();
+  if (item.create) showStatus(`Added ${item.project}`, false);
+}
+
 // ---- mounting ---------------------------------------------------------------
 
 // Mounts the editor in root.
@@ -971,7 +1111,12 @@ export function mountEditor(root: HTMLElement, sharedShell: Shell): Controller {
   sharedShell.onDataChanged(() => {
     void (async () => {
       state.files = await api.files();
-      if (!state.name) return;
+      if (!state.name) {
+        // A device with no days gets its first ones from a sync: open the newest.
+        const first = chooseDayFile(state.files, null);
+        if (first) await open(first.name, true);
+        return;
+      }
       if (dirty()) showStatus("The files changed on this device. Use Reload to see the new version.", true);
       else await open(state.name, true);
     })();
@@ -1034,8 +1179,43 @@ export function mountEditor(root: HTMLElement, sharedShell: Shell): Controller {
     render();
   });
   const area = byId("plain-text") as HTMLTextAreaElement;
-  area.addEventListener("input", () => setText(area.value));
-  area.addEventListener("scroll", syncLineSides);
+  area.addEventListener("input", () => {
+    setText(area.value);
+    if (picker) refreshPicker(area);
+    else openPicker(area, true);
+  });
+  area.addEventListener("scroll", () => {
+    syncLineSides();
+    if (picker) placePicker(area);
+  });
+  area.addEventListener("blur", closePicker);
+  // Registered before the Enter handler below, which the picker's keys stop from running.
+  area.addEventListener("keydown", (event) => {
+    // Ctrl+Space is the input-source switch on macOS, which takes the key before the page sees it, so Ctrl+. opens
+    // the picker there too.
+    if ((event.key === " " || event.key === ".") && event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      openPicker(area);
+      return;
+    }
+    if (!picker) return;
+    const items = picker.items;
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      picker.highlight = (picker.highlight + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      paintPicker();
+    } else if (event.key === "Enter" && items.length && !event.isComposing) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void pickProject(items[picker.highlight], area);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closePicker();
+    }
+  });
   // Enter at the end of an entry adds the next entry, as the + button does in the entries view.
   // Enter anywhere else keeps the usual line break.
   area.addEventListener("keydown", (event) => {

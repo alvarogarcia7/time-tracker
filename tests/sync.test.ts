@@ -29,12 +29,12 @@ class FakeGitHub {
     if (headers.Authorization !== `Bearer ${TOKEN}`) return json(401, { message: "Bad credentials" });
     const repo = `/repos/${OWNER}/${REPO}`;
     if (path === repo) return this.repoExists ? json(200, { name: REPO }) : json(404, { message: "Not Found" });
-    if (path === `${repo}/contents/`) {
-      if (this.files.size === 0) return json(404, { message: "This repository is empty." });
-      return json(
-        200,
-        [...this.files].map(([name, file]) => ({ type: "file", name, path: name, sha: file.sha })),
-      );
+    if (path === `${repo}/git/trees/HEAD`) {
+      if (this.files.size === 0) return json(409, { message: "Git Repository is empty." });
+      return json(200, {
+        truncated: false,
+        tree: [...this.files].map(([name, file]) => ({ type: "blob", path: name, sha: file.sha })),
+      });
     }
     const blob = path.match(new RegExp(`^${repo}/git/blobs/(.+)$`));
     if (blob && method === "GET") {
@@ -137,14 +137,17 @@ describe("GitHub contents API client", () => {
     assert.equal(created.sha, gh.files.get("2026-11-25.md")?.sha);
   });
 
-  test("only root Markdown files are listed", async () => {
+  test("Markdown files are listed at any depth, except in the import folders and dot folders", async () => {
     const gh = new FakeGitHub();
     await gh.remote().put("a.md", "x", null, "m");
-    gh.files.set("notes.txt", { text: "x", sha: "s" });
+    await gh.remote().put("2026/11/#toggl-30-11-1.md", "y", null, "m");
+    for (const name of ["notes.txt", "2026/11/x.json", "in/2026-11-25/a.md", "old/import-1/a.md", ".git/b.md"]) gh.files.set(name, { text: "x", sha: "s" });
     assert.deepEqual(
-      (await gh.remote().list()).map((file) => file.name),
-      ["a.md"],
+      (await gh.remote().list()).map((file) => file.name).sort(),
+      ["2026/11/#toggl-30-11-1.md", "a.md"],
     );
+    const read = await gh.remote().get("2026/11/#toggl-30-11-1.md");
+    assert.equal(read.text, "y");
   });
 
   test("a rejected token and a missing repository explain what to check", async () => {

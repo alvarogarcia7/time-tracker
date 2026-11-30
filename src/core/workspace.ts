@@ -2,6 +2,7 @@
 // on disk (the Node server) or the browser's IndexedDB. A Storage only reads and writes; DayService
 // does the checks that must match everywhere: the file names, the base-hash conflict check, the
 // project database checks, and the parse.
+import { isSafeRelative } from "./dayFiles";
 import { TimeParseError } from "./errors";
 import { ParsedDay, ParsedEntry, entriesBeforeLine, parseDay } from "./parser";
 import { Category, keywordsOf, loadDatabase } from "./reports";
@@ -61,9 +62,9 @@ export interface Storage {
   writeDatabase(text: string, previous: DatabaseFile): Promise<{ hash: string }>;
 }
 
-// The file names the editor accepts: a Markdown file, with no folder part.
+// The file names the editor accepts: a Markdown file, in the folder or in a folder below it (2025/11/20-11.md).
 export function checkDayName(name: string): void {
-  if (!name || name.includes("/") || name.includes("\\") || !name.endsWith(".md")) {
+  if (!isSafeRelative(name) || !name.endsWith(".md")) {
     throw new StoreError(400, "only .md files in the editor folder can be opened");
   }
 }
